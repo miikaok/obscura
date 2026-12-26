@@ -5,7 +5,7 @@ import { type Bytes, toBase64Url } from '../src/bytes'
 import { cleanName, type ImportProgress } from '../src/engine'
 import { bindPin } from '../src/keys'
 import type { StreamReply } from '../src/stream'
-import { CHUNK, cheapPinKey, Device, digits, THUMBNAIL } from './device'
+import { CHUNK, cheapPinKey, Device, digits, THUMBNAIL, WIDTH } from './device'
 
 let api: Api
 beforeAll(async () => {
@@ -578,7 +578,7 @@ it('never sends or stores anything readable', async () => {
   await device.unlock(PIN)
   await device.engine.library()
 
-  const secrets = [name, 'Passport', marker, THUMBNAIL.toString(), PIN, 'image/heic', '4032']
+  const secrets = [name, 'Passport', marker, THUMBNAIL.toString(), PIN, 'image/heic', String(WIDTH)]
   secrets.push(...phrase.split(' ').map((word) => ` ${word} `))
   const encoded = secrets.flatMap((text) => [text, Buffer.from(text).toString('base64url')])
   const objects = await api.bucket.list()

@@ -10,6 +10,8 @@ import { type EngineEvent, type EnrollmentOffer, VaultEngine } from '../src/engi
 import type { Enrollment, EnrollmentStore } from '../src/store'
 
 export const CHUNK = 64 * 1024
+/** Long enough that its digits do not turn up by chance in ciphertext or timestamps. */
+export const WIDTH = 403_291_857
 
 export interface Exchange {
   method: string
@@ -173,7 +175,7 @@ export class Device {
     mime = 'image/heic',
     signal?: AbortSignal,
   ) {
-    const media = { width: 4032, height: 3024, durationMs: 0 }
+    const media = { width: WIDTH, height: 3024, durationMs: 0 }
     const file = new Blob([data as Bytes], { type: mime })
     const source = { file, name, mime, createdMs: 1_766_000_000_000, ...media }
     const { fileId } = await this.engine.createImport(source)
