@@ -252,6 +252,8 @@ export async function reveal(page: Page, name: string): Promise<Locator> {
 /** Reveals and taps in one go: the controls may hide again in between. */
 export async function tapControl(page: Page, name: string): Promise<void> {
   await expect(async () => {
-    await (await reveal(page, name)).click({ timeout: 1_000 })
-  }).toPass({ timeout: 15_000 })
+    // Not waiting for what follows: entering fullscreen can take a while, and a
+    // tap that has landed must not be repeated.
+    await (await reveal(page, name)).click({ timeout: 4_000, noWaitAfter: true })
+  }).toPass({ timeout: 20_000 })
 }
