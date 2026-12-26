@@ -4,20 +4,22 @@ import { type ErrorCode, ObscuraError } from '@obscura/sdk'
 const messages: Partial<Record<ErrorCode, string>> = {
   locked: 'The vault locked before this finished.',
   offline: 'No connection. Check your network, then try again.',
-  internal: 'The server had a problem. Try again in a moment.',
-  rate_limited: 'Too many attempts. Wait a minute, then try again.',
-  setup_code_rejected: 'That setup code is not right. Check it and try again.',
-  vault_exists: 'This server already has its vault. Go back and use the recovery phrase.',
-  recovery_rejected: 'No vault matches this recovery phrase.',
+  internal: 'The storage had a problem. Try again in a moment.',
+  rate_limited: 'The storage is busy. Wait a minute, then try again.',
+  incomplete: 'The storage did not keep everything it was sent. Try again.',
+  storage_rejected:
+    'The storage did not accept this key. It has to be allowed to list, read and write in this bucket.',
+  storage_unreachable:
+    'The storage did not answer. Check your connection. If that is fine, the bucket does not allow this app yet.',
+  clock_wrong: 'The clock of this device is wrong. Set it to automatic, then try again.',
+  vault_exists: 'This storage already holds a vault. Go back and use its recovery phrase.',
+  vault_missing: 'There is no vault in this storage.',
+  recovery_rejected: 'This recovery phrase belongs to another vault.',
   invalid_recovery_phrase:
     'This is not a valid recovery phrase. Check the spelling and order of all 24 words.',
-  ceremony_expired: 'This took too long and expired. Start again.',
   passkey_cancelled: 'The passkey prompt was closed. Try again.',
-  passkey_rejected: 'The passkey was not accepted. Try again.',
   passkey_unsupported:
     'This browser cannot protect the vault with a passkey. Obscura needs iOS 18.4 or later, with a device passcode and iCloud Keychain turned on.',
-  unwrap_failed: 'This device can no longer open the vault. Use your recovery phrase.',
-  unknown_enrollment: 'This device was removed from the vault. Use your recovery phrase.',
   enrollment_destroyed:
     'Too many wrong PINs. This device can no longer open the vault. Use your recovery phrase.',
   integrity:
@@ -30,6 +32,7 @@ const messages: Partial<Record<ErrorCode, string>> = {
     'This device has too little free space. An import first needs room for an encrypted copy. Free some up, then try again.',
   local_copy_damaged:
     'The encrypted copy on this device is damaged. Delete this item and import the original again.',
+  not_enrolled: 'This device is not set up for a vault. Use your recovery phrase.',
   not_found: 'This item is no longer in the vault.',
   conflict: 'The vault changed at the same time. Try again.',
 }

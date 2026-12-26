@@ -18,23 +18,21 @@ pub enum KeyLabel {
     VaultFileWrap,
     /// Recovery secret to public recovery identifier.
     RecoveryId,
-    /// Recovery secret to server authentication proof.
-    RecoveryProof,
     /// Recovery secret to vault key wrapping key.
     RecoveryWrap,
     /// Mixes the stretched PIN with the browser-held device key.
     PinBinding,
-    /// Bound PIN to the proof that is sent to the server.
-    PinProof,
     /// All unlock factors to the device wrapping key.
     DeviceWrap,
     /// Vault key to the key for what a device remembers about the vault.
     VaultMemory,
+    /// Vault key to the key for the storage credentials of a device.
+    VaultStorage,
 }
 
 impl KeyLabel {
     /// Every label, in a fixed order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 12] = [
         Self::FileChunk,
         Self::FileManifest,
         Self::FileThumbnail,
@@ -42,12 +40,11 @@ impl KeyLabel {
         Self::VaultRecord,
         Self::VaultFileWrap,
         Self::RecoveryId,
-        Self::RecoveryProof,
         Self::RecoveryWrap,
         Self::PinBinding,
-        Self::PinProof,
         Self::DeviceWrap,
         Self::VaultMemory,
+        Self::VaultStorage,
     ];
 
     /// The label text. Changing one is a format change.
@@ -61,12 +58,11 @@ impl KeyLabel {
             Self::VaultRecord => "obscura/v1/vault/record",
             Self::VaultFileWrap => "obscura/v1/vault/file-wrap",
             Self::RecoveryId => "obscura/v1/recovery/id",
-            Self::RecoveryProof => "obscura/v1/recovery/proof",
             Self::RecoveryWrap => "obscura/v1/recovery/wrap",
             Self::PinBinding => "obscura/v1/device/pin-binding",
-            Self::PinProof => "obscura/v1/device/pin-proof",
             Self::DeviceWrap => "obscura/v1/device/wrap",
             Self::VaultMemory => "obscura/v1/vault/memory",
+            Self::VaultStorage => "obscura/v1/vault/storage",
         }
     }
 }

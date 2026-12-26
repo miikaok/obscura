@@ -23,8 +23,8 @@ mod transfer;
 mod wire;
 
 pub use context::{
-    FileContext, NONCE_DIGEST_LEN, device_memory_aad, record_aad, vault_key_aad,
-    wrapped_file_key_aad,
+    FileContext, NONCE_DIGEST_LEN, device_memory_aad, record_aad, storage_access_aad,
+    vault_key_aad, wrapped_file_key_aad,
 };
 pub use envelope::{
     Envelope, FORMAT_VERSION, HEADER_LEN, Kind, NONCE_LEN, OVERHEAD, Suite, TAG_LEN,
@@ -40,7 +40,7 @@ pub use plan::{
 pub use record::{FileDetails, ItemKind, ItemRecord, MAX_NAME_BYTES, RECORD_BUCKET};
 pub use transfer::{ExportVerifier, FileHasher, Importer};
 
-/// A 128-bit random identifier. Opaque to the server.
+/// A 128-bit random identifier. Opaque to the storage.
 pub type Id = [u8; 16];
 
 /// Result alias used throughout the crate.

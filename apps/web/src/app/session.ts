@@ -11,8 +11,7 @@ export type Phase =
   | { name: 'starting' }
   /** A part of the app did not load, for example on a bad connection. */
   | { name: 'failed' }
-  /** `unfinished`: a setup before this one never reached the server. */
-  | { name: 'welcome'; unfinished?: boolean }
+  | { name: 'welcome' }
   | { name: 'create' }
   | { name: 'recover' }
   | { name: 'locked'; reason?: LockReason }
@@ -21,7 +20,7 @@ export type Phase =
 const INACTIVITY_MS = 2 * 60_000
 /** Uploads and playback postpone the inactivity lock, but never beyond this. */
 const MAX_UNTOUCHED_MS = 30 * 60_000
-/** Setup may be left briefly, for example to look up the setup code. */
+/** Setup may be left briefly, for example to look up the storage key. */
 const MAX_SETUP_ABSENCE_MS = 5 * 60_000
 
 export const phase = new Store<Phase>({ name: 'starting' })

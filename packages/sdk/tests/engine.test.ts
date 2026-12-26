@@ -1,26 +1,33 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { type Api, startApi } from '../../../apps/api/tests/harness'
+import { describe, expect, it, vi } from 'vitest'
+import { FakeS3 } from '../../../tests/support/s3'
 import { type Bytes, toBase64Url } from '../src/bytes'
 import { cleanName, type ImportProgress } from '../src/engine'
 import { ObscuraError } from '../src/errors'
-import { bindPin } from '../src/keys'
+import { importSecret, unwrapVaultKeyForDevice } from '../src/keys'
 import type { StreamReply } from '../src/stream'
-import { CHUNK, cheapPinKey, Device, digits, THUMBNAIL, WIDTH } from './device'
-
-let api: Api
-beforeAll(async () => {
-  api = await startApi()
-})
-afterAll(() => api.mf.dispose())
+import { CHUNK, cheapPinKey, Device, digits, type Exchange, THUMBNAIL, WIDTH } from './device'
 
 const PIN = '493817'
 const sha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex')
 
-async function newDevice(): Promise<{ device: Device; phrase: string }> {
-  const device = new Device(api)
-  return { device, phrase: await device.create(PIN) }
+async function newDevice() {
+  // Three entries per page: every listing here is one that takes several requests.
+  const storage = new FakeS3({ page: 3 })
+  const device = new Device(storage)
+  return { device, storage, phrase: await device.create(PIN) }
 }
+
+/** Requests by what they are for. */
+const isPart = ({ method, path }: Exchange) => method === 'PUT' && path.includes('/files/')
+const isPublish = ({ method, path }: Exchange) => method === 'PUT' && path.endsWith('.1')
+const isRecordList = ({ path }: Exchange) => /^\?.*prefix=[\w-]+%2Frecords%2F(&|$)/.test(path)
+
+/** Names of the objects that belong to items, without the vault's identifier. */
+const objects = (storage: FakeS3) =>
+  [...storage.objects.keys()].filter((key) => key.includes('/')).map((key) => key.slice(23))
+const recordKey = (device: Device, id: string, revision: number) =>
+  `${toBase64Url(device.stored?.vaultId as Bytes)}/records/${id}.${revision}`
 
 const progressOf = (device: Device) =>
   device.events.filter((event): event is ImportProgress => event.type === 'import')
@@ -58,13 +65,14 @@ describe('round trip', () => {
 })
 
 describe('enrollment over a bad connection', () => {
-  const isFinish = (url: string) => url.endsWith('enroll/finish')
+  const isHeader = ({ method, path }: Exchange) => method === 'PUT' && path === 'vault'
 
   it('can be repeated when the request never arrived', async () => {
-    const device = new Device(api)
+    const device = new Device(new FakeS3())
     device.intercept = (exchange, forward) =>
-      isFinish(exchange.url) ? Promise.reject(new TypeError('network')) : forward()
+      isHeader(exchange) ? Promise.reject(new TypeError('network')) : forward()
     await expect(device.create(PIN)).rejects.toMatchObject({ code: 'offline' })
+    expect(await device.engine.status()).toEqual({ enrolled: false })
     device.intercept = (_, forward) => forward()
     await device.engine.submitEnrollment()
     device.lock()
@@ -72,52 +80,93 @@ describe('enrollment over a bad connection', () => {
     expect((await device.engine.library()).items).toEqual([])
   })
 
-  it('is forgotten when the server never heard of it', async () => {
-    const device = new Device(api)
-    device.intercept = (exchange, forward) =>
-      isFinish(exchange.url) ? Promise.reject(new TypeError('network')) : forward()
-    await expect(device.create(PIN)).rejects.toMatchObject({ code: 'offline' })
-    device.intercept = (_, forward) => forward()
-    // The app was closed and opened again.
-    device.lock()
-    await expect(device.unlock(PIN)).rejects.toMatchObject({ code: 'not_enrolled' })
-    expect(await device.engine.status()).toEqual({ enrolled: false })
-    await device.create(PIN)
-  })
-
-  it('leaves the previous enrollment working when a recovery never arrived', async () => {
-    const { device, phrase } = await newDevice()
-    const before = device.stored
-    device.lock()
-    device.intercept = (exchange, forward) =>
-      isFinish(exchange.url) ? Promise.reject(new TypeError('network')) : forward()
-    for (const pin of ['862540', '862541']) {
-      await expect(device.recover(phrase, pin)).rejects.toMatchObject({ code: 'offline' })
-      device.lock()
-    }
-    device.intercept = (_, forward) => forward()
-    await device.unlock(PIN)
-    expect(device.stored).toEqual(before)
-    // Unlocking with the right PIN cost no attempt on the way.
-    expect(device.traffic.filter(({ url }) => url.endsWith('/unlock'))).toHaveLength(1)
-  })
-
-  it('leaves a working device when only the response was lost', async () => {
-    const device = new Device(api)
+  it('can be repeated when only the response was lost', async () => {
+    const device = new Device(new FakeS3())
     device.intercept = async (exchange, forward) => {
       const response = await forward()
-      if (isFinish(exchange.url)) throw new TypeError('network')
+      if (isHeader(exchange)) throw new TypeError('network')
       return response
     }
     await expect(device.create(PIN)).rejects.toMatchObject({ code: 'offline' })
     device.intercept = (_, forward) => forward()
-    await expect(device.engine.submitEnrollment()).rejects.toMatchObject({
-      code: 'ceremony_expired',
-    })
+    await device.engine.submitEnrollment()
     device.lock()
     await device.unlock(PIN)
-    expect((await device.engine.library()).items).toEqual([])
-    expect(device.stored?.unconfirmed).toBeUndefined()
+  })
+
+  it('leaves the previous enrollment working until the new one is complete', async () => {
+    const { device, phrase } = await newDevice()
+    const before = device.stored
+    device.lock()
+    device.intercept = () => Promise.reject(new TypeError('network'))
+    await expect(device.recover(phrase, '862540')).rejects.toMatchObject({
+      code: 'storage_unreachable',
+    })
+    device.intercept = (_, forward) => forward()
+    await device.engine.beginRecover(device.settings, phrase)
+    expect(device.stored).toBe(before)
+    await device.unlock(PIN)
+  })
+})
+
+describe('the storage at setup', () => {
+  it('never replaces a vault that is there', async () => {
+    const { storage } = await newDevice()
+    const header = storage.objects.get('vault')
+    await expect(new Device(storage).create(PIN)).rejects.toMatchObject({ code: 'vault_exists' })
+    // Two devices at the same time: the condition of the request decides.
+    const empty = new FakeS3()
+    const late = new Device(empty)
+    late.intercept = async (exchange, forward) => {
+      if (exchange.method === 'PUT' && exchange.path === 'vault') {
+        empty.objects.set('vault', header as Buffer)
+      }
+      return forward()
+    }
+    await expect(late.create(PIN)).rejects.toMatchObject({ code: 'vault_exists' })
+    expect(empty.objects.get('vault')).toBe(header)
+  })
+
+  it('may be one that does not know the condition', async () => {
+    const storage = new FakeS3()
+    storage.before = async ({ headers }) =>
+      headers.has('if-none-match') ? new Response(null, { status: 501 }) : undefined
+    const device = new Device(storage)
+    await device.create(PIN)
+    expect(storage.objects.has('vault')).toBe(true)
+  })
+
+  it('says what is wrong with an access key before anything else happens', async () => {
+    const storage = new FakeS3()
+    const device = new Device(storage)
+    const right = device.settings
+    device.settings = { ...right, secretAccessKey: 'wrong' }
+    await expect(device.create(PIN)).rejects.toMatchObject({ code: 'storage_rejected' })
+    device.settings = right
+    storage.before = async ({ method }) =>
+      method === 'PUT' ? new Response(null, { status: 403 }) : undefined
+    await expect(device.create(PIN)).rejects.toMatchObject({ code: 'storage_rejected' })
+    storage.before = async () =>
+      new Response('<Error><Code>RequestTimeTooSkewed</Code></Error>', { status: 403 })
+    await expect(device.create(PIN)).rejects.toMatchObject({ code: 'clock_wrong' })
+    for (const url of [
+      'http://example.com/b',
+      'https://u:p@example.com/b',
+      'https://e.com/?a',
+      '',
+    ]) {
+      device.settings = { ...right, url }
+      await expect(device.create(PIN)).rejects.toMatchObject({ code: 'storage_unreachable' })
+    }
+    expect(device.stored).toBeUndefined()
+    expect(storage.objects.size).toBe(0)
+  })
+
+  it('has to hold a vault to recover one', async () => {
+    const { phrase } = await newDevice()
+    await expect(new Device(new FakeS3()).recover(phrase, PIN)).rejects.toMatchObject({
+      code: 'vault_missing',
+    })
   })
 })
 
@@ -126,7 +175,7 @@ describe('encrypting first', () => {
   const breakAfter = (device: Device, count: number) => {
     let sent = 0
     device.intercept = async (exchange, forward) => {
-      if (exchange.method !== 'PUT') return forward()
+      if (!isPart(exchange)) return forward()
       if (++sent > count) throw new TypeError('Load failed')
       return forward()
     }
@@ -182,13 +231,13 @@ describe('encrypting first', () => {
     const { device } = await newDevice()
     const data = randomBytes(2 * CHUNK)
     const { fileId } = await device.seal(data)
-    const spies = (['encrypt', 'decrypt', 'sign', 'deriveKey', 'deriveBits', 'unwrapKey'] as const)
+    const spies = (['encrypt', 'decrypt', 'deriveKey', 'deriveBits', 'unwrapKey'] as const)
       // The memory of the vault is sealed after the upload, not during it.
       .map((name) => vi.spyOn(crypto.subtle, name))
     let used = 0
     device.intercept = async (exchange, forward) => {
       const response = await forward()
-      if (exchange.url.endsWith('/publish')) {
+      if (isPublish(exchange)) {
         used = spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0)
       }
       return response
@@ -233,7 +282,7 @@ describe('encrypting first', () => {
     await device.engine.cancelImport(fileId)
     expect([device.outbox.list.size, device.outbox.parts.size]).toEqual([0, 0])
     expect((await device.engine.library()).unfinished).toEqual([])
-    expect(device.traffic.filter(({ url }) => url.includes(fileId))).toEqual([])
+    expect(device.traffic.filter(({ method }) => method === 'PUT').slice(2)).toEqual([])
   })
 
   it('can repeat an encryption that failed, with the same bytes', async () => {
@@ -272,8 +321,7 @@ describe('encrypting first', () => {
       await expect(device.engine.upload(fileId), harm).rejects.toMatchObject({
         code: 'local_copy_damaged',
       })
-      const sent = device.traffic.filter(({ url }) => url.endsWith('/publish'))
-      expect(sent).toEqual([])
+      expect(device.traffic.filter(isPublish)).toEqual([])
     }
   })
 
@@ -283,7 +331,7 @@ describe('encrypting first', () => {
     const { fileId } = await device.seal(data)
     device.intercept = async (exchange, forward) => {
       const response = await forward()
-      if (exchange.url.endsWith('/publish')) throw new TypeError('network')
+      if (isPublish(exchange)) throw new TypeError('network')
       return response
     }
     await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
@@ -294,26 +342,59 @@ describe('encrypting first', () => {
     expect(sha(await device.read(fileId))).toBe(sha(data))
   })
 
-  it('keeps the only copy when the server only claims to have the file', async () => {
-    const { device } = await newDevice()
-    const { fileId } = await device.seal(randomBytes(CHUNK))
-    device.intercept = async (exchange, forward) =>
-      exchange.method === 'POST' && exchange.url.endsWith('/uploads')
-        ? Response.json({ error: 'conflict' }, { status: 409 })
-        : forward()
-    await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'conflict' })
-    expect(device.outbox.list.size).toBe(1)
-  })
-
-  it('refuses a server that holds other parts under the same names', async () => {
-    const { device } = await newDevice()
+  it('keeps the only copy when the storage only claims to have the file', async () => {
+    const { device, storage } = await newDevice()
     const { fileId } = await device.seal(randomBytes(3 * CHUNK))
+    // It answers that all is well and keeps nothing.
+    storage.before = async ({ method }) => (method === 'PUT' ? new Response(null) : undefined)
+    await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'incomplete' })
+    // It lists what it does not have, as someone would who wants the copy gone.
+    storage.before = async () => undefined
+    const [entry] = device.outbox.list.values()
+    for (const revision of [1, 2, 3]) {
+      const key = recordKey(device, entry?.recordId as string, revision)
+      storage.objects.set(key, randomBytes(620))
+    }
     device.intercept = async (exchange, forward) =>
-      exchange.url.includes('/parts?')
-        ? Response.json({ parts: [['1', toBase64Url(randomBytes(32))]], next: null })
-        : forward()
+      isPublish(exchange) ? new Response(null) : forward()
     await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'integrity' })
     expect(device.outbox.list.size).toBe(1)
+    // None of that keeps an honest storage from getting it.
+    heal(device)
+    expect(await device.engine.upload(fileId)).toBe(true)
+    expect((await device.engine.library()).items).toMatchObject([{ fileId, onlyHere: false }])
+  })
+
+  it('sends a part again if the storage holds something of another size', async () => {
+    const { device, storage } = await newDevice()
+    const data = randomBytes(4 * CHUNK)
+    const { fileId } = await device.seal(data)
+    breakAfter(device, 2)
+    await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
+    heal(device)
+    const [first] = objects(storage).filter((key) => key.endsWith('/00000'))
+    const vaultId = toBase64Url(device.stored?.vaultId as Bytes)
+    storage.objects.set(`${vaultId}/${first}`, randomBytes(100))
+    await device.engine.upload(fileId)
+    expect(sha(await device.read(fileId))).toBe(sha(data))
+  })
+
+  it('does not publish what the storage lost during the upload', async () => {
+    const { device, storage } = await newDevice()
+    const { fileId } = await device.seal(randomBytes(3 * CHUNK))
+    device.intercept = async (exchange, forward) => {
+      const response = await forward()
+      if (isPart(exchange) && exchange.path.endsWith('/manifest')) {
+        for (const key of storage.objects.keys()) {
+          if (key.endsWith('/00001')) storage.objects.delete(key)
+        }
+      }
+      return response
+    }
+    await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'incomplete' })
+    expect(device.traffic.filter(isPublish)).toEqual([])
+    heal(device)
+    expect(await device.engine.upload(fileId)).toBe(true)
   })
 
   it('removes its copy after a lock between the publishing and that', async () => {
@@ -334,16 +415,16 @@ describe('encrypting first', () => {
   })
 
   it('drops an item that another device deleted before this one knew it was stored', async () => {
-    const { device, phrase } = await newDevice()
+    const { device, storage, phrase } = await newDevice()
     const { fileId } = await device.seal(randomBytes(CHUNK))
     device.intercept = async (exchange, forward) => {
       const response = await forward()
-      if (exchange.url.endsWith('/publish')) throw new TypeError('network')
+      if (isPublish(exchange)) throw new TypeError('network')
       return response
     }
     await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
     heal(device)
-    const other = new Device(api)
+    const other = new Device(storage)
     await other.recover(phrase, '862540')
     await other.engine.library()
     await other.engine.deleteFile(fileId)
@@ -378,8 +459,7 @@ describe('encrypting first', () => {
     const { device } = await newDevice()
     const data = randomBytes(20 * CHUNK + 1)
     let count = 0
-    device.intercept = async (exchange, forward) => {
-      if (!exchange.url.includes('/uploads')) return forward()
+    device.intercept = async (_, forward) => {
       count++
       if (count % 4 === 1) throw new TypeError('Load failed')
       const response = await forward()
@@ -392,60 +472,139 @@ describe('encrypting first', () => {
   })
 
   it('deletes an item in every stage of its upload', async () => {
-    const { device } = await newDevice()
-    const left = async () => [
-      device.outbox.parts.size,
-      (await device.engine.library()).items.length,
-      (await api.objects.keys(`${toBase64Url(device.stored?.vaultId as Bytes)}/`)).length,
-    ]
-    // Never announced: the server is not even asked.
+    const { device, storage } = await newDevice()
+    const left = async () => {
+      // The remains go in the background.
+      await vi.waitFor(() =>
+        expect(objects(storage).filter((key) => !key.endsWith('.2'))).toEqual([]),
+      )
+      return [device.outbox.parts.size, (await device.engine.library()).items.length]
+    }
+    // Never announced: the storage is not even asked.
     const first = await device.seal(randomBytes(CHUNK))
     device.traffic.length = 0
     await device.engine.deleteFile(first.fileId)
     expect(device.traffic).toEqual([])
-    expect(await left()).toEqual([0, 0, 0])
+    expect(await left()).toEqual([0, 0])
 
     // In the middle: the deletion ends the upload by itself.
     const second = await device.seal(randomBytes(8 * CHUNK))
     let deletion: Promise<void> | undefined
     device.intercept = async (exchange, forward) => {
-      if (exchange.method === 'PUT') deletion ??= device.engine.deleteFile(second.fileId)
+      if (isPart(exchange)) deletion ??= device.engine.deleteFile(second.fileId)
       return forward()
     }
     await expect(device.engine.upload(second.fileId)).rejects.toMatchObject({ code: 'cancelled' })
     await deletion
     heal(device)
-    expect(await left()).toEqual([0, 0, 0])
+    expect(await left()).toEqual([0, 0])
 
     // Published, but this device never heard of it.
     const third = await device.seal(randomBytes(CHUNK))
     device.intercept = async (exchange, forward) => {
       const response = await forward()
-      if (exchange.url.endsWith('/publish')) throw new TypeError('network')
+      if (isPublish(exchange)) throw new TypeError('network')
       return response
     }
     await expect(device.engine.upload(third.fileId)).rejects.toMatchObject({ code: 'offline' })
     heal(device)
     await device.engine.deleteFile(third.fileId)
-    expect(await left()).toEqual([0, 0, 0])
+    expect(await left()).toEqual([0, 0])
   })
 
   it('shows another device what is unfinished, and lets it give that up', async () => {
-    const { device, phrase } = await newDevice()
-    const { fileId } = await device.seal(randomBytes(4 * CHUNK), 'b.mov', 'video/quicktime')
+    const { device, storage, phrase } = await newDevice()
+    const data = randomBytes(4 * CHUNK)
+    const { fileId } = await device.seal(data, 'b.mov', 'video/quicktime')
     breakAfter(device, 2)
     await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
     heal(device)
-    const other = new Device(api)
+    const other = new Device(storage)
     await other.recover(phrase, '862540')
     const library = await other.engine.library()
     expect(library.items).toEqual([])
     expect(library.unfinished).toMatchObject([{ fileId, name: 'b.mov', place: 'elsewhere' }])
     await other.engine.cancelImport(fileId)
     expect((await other.engine.library()).unfinished).toEqual([])
-    // The device that has the encrypted copy simply starts over.
+    await vi.waitFor(() => expect(objects(storage)).toEqual([expect.stringMatching(/\.3$/)]))
+    // The device that has the encrypted copy starts over, under a new name.
     expect(await device.engine.upload(fileId)).toBe(true)
-    expect((await other.engine.library()).items).toHaveLength(1)
+    const after = await other.engine.library()
+    expect(after).toMatchObject({ items: [{ fileId }], unfinished: [], missing: [], damaged: 0 })
+    expect(sha(await other.read(fileId))).toBe(sha(data))
+  })
+
+  // The two devices do not know of each other. In whatever order their requests
+  // arrive, the item must be complete in the end, or still be on its device.
+  it('loses nothing when an import is given up while it is being published', async () => {
+    const steps = [0, 1, 2, 3, 4, 5, 6, 7]
+    for (const step of steps) {
+      const { device, storage, phrase } = await newDevice()
+      const data = randomBytes(2 * CHUNK)
+      const { fileId } = await device.seal(data)
+      breakAfter(device, 1)
+      await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
+      heal(device)
+      const other = new Device(storage)
+      await other.recover(phrase, '862540')
+      expect((await other.engine.library()).unfinished).toHaveLength(1)
+
+      // The other device acts just before the nth request from the end of the upload.
+      let published = false
+      let count = 0
+      let cancelled: Promise<void> | undefined
+      device.intercept = async (exchange, forward) => {
+        published ||= isPart(exchange)
+        if (published && count++ === step) {
+          cancelled = other.engine.cancelImport(fileId)
+          await cancelled
+        }
+        return forward()
+      }
+      expect(await device.engine.upload(fileId), `step ${step}`).toBe(true)
+      heal(device)
+      await cancelled
+      for (const viewer of [device, other]) {
+        await vi.waitFor(async () => {
+          const library = await viewer.engine.library()
+          expect(library, `step ${step}`).toMatchObject({
+            items: [{ fileId, onlyHere: false }],
+            unfinished: [],
+            missing: [],
+            returned: [],
+            damaged: 0,
+          })
+        })
+        expect(sha(await viewer.read(fileId)), `step ${step}`).toBe(sha(data))
+      }
+    }
+  })
+
+  it('loses nothing when publishing overtakes a cancellation', async () => {
+    for (const step of [0, 1, 2, 3]) {
+      const { device, storage, phrase } = await newDevice()
+      const data = randomBytes(2 * CHUNK)
+      const { fileId } = await device.seal(data)
+      breakAfter(device, 1)
+      await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
+      heal(device)
+      const other = new Device(storage)
+      await other.recover(phrase, '862540')
+      await other.engine.library()
+      let count = 0
+      other.intercept = async (_, forward) => {
+        if (count++ === step) expect(await device.engine.upload(fileId)).toBe(true)
+        return forward()
+      }
+      await other.engine.cancelImport(fileId)
+      if (count <= step) expect(await device.engine.upload(fileId)).toBe(true)
+      heal(other)
+      await vi.waitFor(async () => {
+        const library = await other.engine.library()
+        expect(library.items, `step ${step}`).toMatchObject([{ fileId }])
+      })
+      expect(sha(await other.read(fileId)), `step ${step}`).toBe(sha(data))
+    }
   })
 
   it('leaves the imports of another vault in this browser alone', async () => {
@@ -461,94 +620,82 @@ describe('encrypting first', () => {
 })
 
 describe('the memory of this device', () => {
-  type Records = { records: { id: string; revision: number; seq: number; body: string }[] }
-  /** Changes what the server says about the records. */
-  const lie = (device: Device, change: (records: Records['records']) => Records['records']) => {
-    device.intercept = async (exchange, forward) => {
-      const response = await forward()
-      if (!exchange.url.includes('/records?')) return response
-      const body = (await response.json()) as Records
-      return Response.json({ ...body, records: change(body.records) })
-    }
-  }
-  const honest = (device: Device) => {
-    device.intercept = (_, forward) => forward()
-  }
   const reload = async (device: Device) => {
     device.lock()
     await device.unlock(PIN)
     return device.engine.library()
   }
 
-  it('notices files that the server leaves out, also after a lock', async () => {
-    const { device } = await newDevice()
+  it('notices files that the storage leaves out, also after a lock', async () => {
+    const { device, storage } = await newDevice()
     await device.import(randomBytes(100), 'a.heic')
     const hidden = await device.import(randomBytes(100), 'b.heic')
-    lie(device, (records) => records.filter(({ id }) => id !== hidden.id))
+    const key = recordKey(device, hidden.id, 1)
+    const record = storage.objects.get(key) as Buffer
+    storage.objects.delete(key)
     const { items, missing, returned, damaged } = await reload(device)
     expect(items.map(({ name }) => name)).toEqual(['a.heic'])
     expect(missing).toMatchObject([{ id: hidden.id, name: 'b.heic' }])
     expect([returned.length, damaged]).toEqual([0, 0])
     // Looking again does not make it forget.
     expect((await reload(device)).missing).toHaveLength(1)
-    honest(device)
+    storage.objects.set(key, record)
     expect(await reload(device)).toMatchObject({ missing: [], items: [{}, {}] })
   })
 
-  it('does not take the word of the server for a deletion', async () => {
-    const { device } = await newDevice()
+  it('does not take the word of the storage for a deletion', async () => {
+    const { device, storage } = await newDevice()
     const item = await device.import(randomBytes(100), 'a.heic')
     const other = await device.import(randomBytes(100), 'b.heic')
     await device.engine.deleteFile(other.fileId)
-    let proof = ''
-    lie(device, (records) => {
-      proof = records.find(({ id }) => id === other.id)?.body ?? ''
-      return records
-    })
     expect(await device.engine.library()).toMatchObject({ missing: [], items: [{ id: item.id }] })
-    const claims = [proof, toBase64Url(randomBytes(36)), '']
-    for (const body of claims) {
-      lie(device, (records) =>
-        records.map((entry) => (entry.id === item.id ? { ...entry, revision: 2, body } : entry)),
-      )
-      expect((await device.engine.library()).missing).toMatchObject([{ name: 'a.heic' }])
+    const proof = storage.objects.get(recordKey(device, other.id, 2)) as Buffer
+    const record = storage.objects.get(recordKey(device, item.id, 1)) as Buffer
+    for (const claim of [proof, randomBytes(36), Buffer.alloc(0)]) {
+      for (const revision of [2, 3]) {
+        storage.objects.set(recordKey(device, item.id, revision), claim)
+        // Next to the real record a false proof changes nothing, and removes nothing.
+        expect((await device.engine.library()).items).toMatchObject([{ name: 'a.heic' }])
+        await device.engine.vaultStatus()
+        expect((await device.read(item.fileId)).length).toBe(100)
+        storage.objects.delete(recordKey(device, item.id, 1))
+        expect((await device.engine.library()).missing).toMatchObject([{ name: 'a.heic' }])
+        storage.objects.set(recordKey(device, item.id, 1), record)
+        storage.objects.delete(recordKey(device, item.id, revision))
+      }
     }
   })
 
   it('notices a deleted file that comes back, and does not show it', async () => {
-    const { device } = await newDevice()
+    const { device, storage } = await newDevice()
     const { id, fileId } = await device.import(randomBytes(100), 'secret.heic')
-    let old: Records['records'] = []
-    lie(device, (records) => {
-      old = records
-      return records
-    })
-    await device.engine.library()
-    honest(device)
+    const old = new Map(storage.objects)
     await device.engine.deleteFile(fileId)
     expect(await device.engine.library()).toMatchObject({ items: [], returned: [], damaged: 0 })
-    lie(device, () => old)
+    await vi.waitFor(() => expect(objects(storage)).toHaveLength(1))
+    storage.objects.clear()
+    for (const [key, object] of old) storage.objects.set(key, object)
     const { items, returned } = await reload(device)
     expect(items).toEqual([])
     expect(returned).toMatchObject([{ id, name: 'secret.heic' }])
-    // The owner went back to a backup of the database on purpose.
+    // The owner went back to a backup of the storage on purpose.
     await device.engine.acceptChanges()
     expect(await reload(device)).toMatchObject({ items: [{ id }], returned: [], missing: [] })
   })
 
   it('accepts a loss when the owner says so', async () => {
-    const { device } = await newDevice()
-    await device.import(randomBytes(100), 'a.heic')
-    lie(device, () => [])
+    const { device, storage } = await newDevice()
+    const { id } = await device.import(randomBytes(100), 'a.heic')
+    storage.objects.delete(recordKey(device, id, 1))
     expect((await device.engine.library()).missing).toHaveLength(1)
     await device.engine.acceptChanges()
     expect((await reload(device)).missing).toEqual([])
   })
 
   it('takes deletions by another device of the owner as they are', async () => {
-    const { device, phrase } = await newDevice()
+    const { device, storage, phrase } = await newDevice()
     const { fileId } = await device.import(randomBytes(100))
-    const other = new Device(api)
+    const other = new Device(storage)
     await other.recover(phrase, '862540')
     await other.engine.library()
     await other.engine.deleteFile(fileId)
@@ -562,7 +709,7 @@ describe('the memory of this device', () => {
     let changes: Promise<unknown> | undefined
     device.intercept = async (exchange, forward) => {
       const response = await forward()
-      if (exchange.url.includes('/records?') && !changes) {
+      if (isRecordList(exchange) && !changes) {
         changes = device.engine.upload(added.fileId)
         await changes
         await device.engine.deleteFile(doomed.fileId)
@@ -572,14 +719,14 @@ describe('the memory of this device', () => {
     const { items, missing, returned } = await device.engine.library()
     expect(items.map(({ name }) => name)).toEqual(['new.heic'])
     expect([missing, returned]).toEqual([[], []])
-    honest(device)
+    device.intercept = (_, forward) => forward()
     expect(await device.engine.library()).toMatchObject({ missing: [], returned: [] })
   })
 
   it('is never replaced by an empty one because it could not be read', async () => {
-    const { device } = await newDevice()
+    const { device, storage } = await newDevice()
     const hidden = await device.import(randomBytes(100), 'a.heic')
-    lie(device, (records) => records.filter(({ id }) => id !== hidden.id))
+    storage.objects.delete(recordKey(device, hidden.id, 1))
     device.memoryFails = true
     device.lock()
     await device.unlock(PIN)
@@ -601,85 +748,74 @@ describe('the memory of this device', () => {
 
 describe('hostile storage', () => {
   it('rejects corrupted, missing, duplicated, reordered and cross-file chunks', async () => {
-    const { device } = await newDevice()
+    const { device, storage } = await newDevice()
     const data = randomBytes(4 * CHUNK)
-    const { fileId } = await device.import(data)
+    const { id, fileId } = await device.import(data)
     const other = await device.import(data, 'other.heic')
-    const prefix = await api.objects.folder(fileId)
-    const otherPrefix = await api.objects.folder(other.fileId)
+    const vaultId = toBase64Url(device.stored?.vaultId as Bytes)
+    const prefix = `${vaultId}/files/${id}/`
+    const otherPrefix = `${vaultId}/files/${other.id}/`
     const key = (index: number) => `${prefix}0000${index}`
-    const read = (name: string) => api.objects.read(name)
-    const originals = await Promise.all([0, 1, 2, 3].map((index) => read(key(index))))
-    const restore = () =>
-      Promise.all(originals.map((bytes, index) => api.objects.write(key(index), bytes)))
+    const read = (name: string) => storage.objects.get(name) as Buffer
+    const write = (name: string, bytes: Buffer) => storage.objects.set(name, bytes)
+    const originals = [0, 1, 2, 3].map((index) => read(key(index)))
+    const restore = () => originals.map((bytes, index) => write(key(index), bytes))
     const flipped = Buffer.from(originals[1] as Buffer)
     flipped[5000] = (flipped[5000] as number) ^ 1
 
-    const attacks: Record<string, () => Promise<unknown>> = {
-      corrupted: () => api.objects.write(key(1), flipped),
-      truncated: () => api.objects.write(key(1), (originals[1] as Buffer).subarray(0, -1)),
-      duplicated: () => api.objects.write(key(1), originals[0] as Buffer),
-      reordered: () =>
-        Promise.all([
-          api.objects.write(key(1), originals[2] as Buffer),
-          api.objects.write(key(2), originals[1] as Buffer),
-        ]),
-      'cross-file': async () =>
-        api.objects.write(key(1), await read(key(1).replace(prefix, otherPrefix))),
-      'manifest swapped': async () =>
-        api.objects.write(`${prefix}manifest`, await read(`${otherPrefix}manifest`)),
+    const attacks: Record<string, () => unknown> = {
+      corrupted: () => write(key(1), flipped),
+      truncated: () => write(key(1), (originals[1] as Buffer).subarray(0, -1)),
+      duplicated: () => write(key(1), originals[0] as Buffer),
+      reordered: () => {
+        write(key(1), originals[2] as Buffer)
+        write(key(2), originals[1] as Buffer)
+      },
+      'cross-file': () => write(key(1), read(key(1).replace(prefix, otherPrefix))),
+      'manifest swapped': () => write(`${prefix}manifest`, read(`${otherPrefix}manifest`)),
     }
-    const manifest = await read(`${prefix}manifest`)
+    const manifest = read(`${prefix}manifest`)
     for (const [name, attack] of Object.entries(attacks)) {
-      await attack()
+      attack()
       device.lock()
       await device.unlock(PIN)
       await device.engine.library()
       await expect(device.engine.readFile(fileId), name).rejects.toMatchObject({
         code: 'integrity',
       })
-      await restore()
-      await api.objects.write(`${prefix}manifest`, manifest)
+      restore()
+      write(`${prefix}manifest`, manifest)
     }
-    await api.objects.remove(key(3))
+    storage.objects.delete(key(3))
     device.lock()
     await device.unlock(PIN)
     await device.engine.library()
     await expect(device.engine.readFile(fileId)).rejects.toMatchObject({ code: 'not_found' })
-    await restore()
+    restore()
     expect(sha(await device.read(fileId))).toBe(sha(data))
   })
 
   it('reports records that were moved or altered', async () => {
-    const { device } = await newDevice()
-    await device.import(randomBytes(100), 'a.heic')
-    await device.import(randomBytes(100), 'b.heic')
-    const vaultId = toBase64Url(device.stored?.vaultId as Uint8Array)
-    const { results } = await api.db
-      .prepare('SELECT id, body FROM records WHERE vault_id = ?')
-      .bind(vaultId)
-      .all<{ id: string; body: string }>()
-    const [first, second] = results as [{ id: string; body: string }, { id: string; body: string }]
-    await api.db
-      .prepare('UPDATE records SET body = ? WHERE id = ?')
-      .bind(second.body, first.id)
-      .run()
+    const { device, storage, phrase } = await newDevice()
+    const first = await device.import(randomBytes(100), 'a.heic')
+    const second = await device.import(randomBytes(100), 'b.heic')
+    const record = storage.objects.get(recordKey(device, second.id, 1)) as Buffer
+    storage.objects.set(recordKey(device, first.id, 1), record)
     const library = await device.engine.library()
     expect([library.items.length, library.damaged]).toEqual([1, 0])
     expect(library.missing).toMatchObject([{ id: first.id }])
     // Without a memory of the item there is no name for it, but still a warning.
-    device.memory = undefined
-    device.lock()
-    await device.unlock(PIN)
-    const again = await device.engine.library()
+    const other = new Device(storage)
+    await other.recover(phrase, '862540')
+    const again = await other.engine.library()
     expect([again.items.length, again.missing.length, again.damaged]).toEqual([1, 0, 1])
   })
 
   it('does not take an unfinished file for a published one', async () => {
-    const { device } = await newDevice()
-    const { fileId } = await device.seal(randomBytes(9 * CHUNK), 'a.mov')
+    const { device, storage } = await newDevice()
+    const { id, fileId } = await device.seal(randomBytes(9 * CHUNK), 'a.mov')
     device.intercept = async (exchange, forward) => {
-      if (exchange.method === 'PUT') throw new TypeError('Load failed')
+      if (isPart(exchange)) throw new TypeError('Load failed')
       return forward()
     }
     await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'offline' })
@@ -687,20 +823,120 @@ describe('hostile storage', () => {
     device.lock()
     device.intercept = (_, forward) => forward()
     await device.unlock(PIN)
-    // The server lists the sealed record of the upload among the finished ones.
-    device.intercept = async ({ url }, forward) => {
-      const response = await forward()
-      if (!url.includes('/records?')) return response
-      const { results } = await api.db
-        .prepare('SELECT record_id, pending_record AS record FROM files WHERE vault_id = ?')
-        .bind(toBase64Url(device.stored?.vaultId as Bytes))
-        .all<{ record_id: string; record: string }>()
-      const records = results.map(({ record_id: id, record: body }) => ({ id, revision: 0, body }))
-      expect(records).toHaveLength(1)
-      return Response.json({ ...((await response.json()) as object), records })
+    // The storage offers the sealed draft of the upload as the finished record.
+    const draft = storage.objects.get(recordKey(device, id, 0)) as Buffer
+    storage.objects.set(recordKey(device, id, 1), draft)
+    const { items, unfinished, damaged } = await device.engine.library()
+    expect([items.length, unfinished.length, damaged]).toEqual([0, 0, 1])
+  })
+
+  it('lets nobody but the owner have parts removed', async () => {
+    const { device, storage } = await newDevice()
+    const { id } = await device.import(randomBytes(3 * CHUNK))
+    const before = objects(storage)
+    // Everything about the item is gone but its parts, and a claim is in its place.
+    for (const revision of [2, 3]) {
+      const record = storage.objects.get(recordKey(device, id, 1)) as Buffer
+      storage.objects.delete(recordKey(device, id, 1))
+      storage.objects.set(recordKey(device, id, revision), randomBytes(36))
+      await device.engine.library()
+      await device.engine.vaultStatus()
+      await device.engine.vaultStatus()
+      storage.objects.delete(recordKey(device, id, revision))
+      storage.objects.set(recordKey(device, id, 1), record)
     }
-    const { items, damaged } = await device.engine.library()
-    expect([items.length, damaged]).toEqual([0, 1])
+    expect(objects(storage).sort()).toEqual(before.sort())
+  })
+})
+
+describe('the storage', () => {
+  it('is asked for each record only once', async () => {
+    const { device, storage } = await newDevice()
+    for (const name of ['a', 'b', 'c', 'd']) await device.import(randomBytes(100), `${name}.heic`)
+    const fetched = () =>
+      device.traffic.filter(({ method, path }) => method === 'GET' && /^[^?]+\.\d$/.test(path))
+        .length
+    await device.engine.library()
+    device.lock()
+    await device.unlock(PIN)
+    device.traffic.length = 0
+    expect((await device.engine.library()).items).toHaveLength(4)
+    expect(fetched()).toBe(0)
+    // The copies are sealed and belong to their names, so a mix-up is noticed.
+    const [first, second] = [...device.records] as [[string, Bytes], [string, Bytes]]
+    device.records.set(first[0], second[1])
+    expect((await device.engine.library()).missing).toHaveLength(1)
+    expect(device.records.has(first[0])).toBe(false)
+    expect((await device.engine.library()).items).toHaveLength(4)
+    expect(storage.objects.size).toBeGreaterThan(4)
+  })
+
+  it('takes no more than the limit', async () => {
+    const storage = new FakeS3()
+    const device = new Device(storage)
+    device.settings = { ...device.settings, capBytes: 10 * CHUNK }
+    await device.create(PIN)
+    const first = await device.import(randomBytes(6 * CHUNK))
+    const { fileId } = await device.seal(randomBytes(6 * CHUNK))
+    device.traffic.length = 0
+    await expect(device.engine.upload(fileId)).rejects.toMatchObject({ code: 'storage_full' })
+    expect(device.traffic.filter(({ method }) => method === 'PUT')).toEqual([])
+    const { usedBytes, capBytes, credentialSyncable } = await device.engine.vaultStatus()
+    expect(usedBytes).toBeGreaterThan(6 * CHUNK)
+    expect([capBytes, credentialSyncable]).toEqual([10 * CHUNK, true])
+    // Room that a deletion makes can be used at once.
+    await device.engine.deleteFile(first.fileId)
+    await vi.waitFor(async () => expect(await device.engine.upload(fileId)).toBe(true))
+  })
+
+  it('may refuse to delete: items stay hidden, and the app does not keep trying', async () => {
+    const { device, storage } = await newDevice()
+    const first = await device.import(randomBytes(2 * CHUNK))
+    const second = await device.import(randomBytes(2 * CHUNK))
+    storage.mayDelete = false
+    for (const { fileId } of [first, second]) await device.engine.deleteFile(fileId)
+    await device.engine.vaultStatus()
+    expect(await device.engine.library()).toMatchObject({ items: [], damaged: 0, returned: [] })
+    const removals = () => device.traffic.filter(({ method }) => method === 'DELETE').length
+    const before = removals()
+    await device.engine.library()
+    await device.engine.vaultStatus()
+    expect(removals()).toBe(before)
+    // With a key that may, the rest goes at the next look.
+    storage.mayDelete = true
+    device.lock()
+    await device.unlock(PIN)
+    await device.engine.library()
+    await vi.waitFor(() => expect(objects(storage)).toHaveLength(2))
+  })
+
+  it('clears away the parts that arrive after a deletion', async () => {
+    const { device, storage } = await newDevice()
+    const { id, fileId } = await device.import(randomBytes(CHUNK))
+    const parts = [...storage.objects].filter(([key]) => key.includes('/files/'))
+    await device.engine.deleteFile(fileId)
+    await vi.waitFor(() => expect(objects(storage)).toHaveLength(1))
+    for (const [key, part] of parts) storage.objects.set(key, part)
+    await device.engine.vaultStatus()
+    await vi.waitFor(() => expect(objects(storage)).toEqual([`records/${id}.2`]))
+  })
+
+  it('can get another access key, which has to work first', async () => {
+    const { device, storage } = await newDevice()
+    await device.import(randomBytes(100))
+    const { accessKeyId, secretAccessKey } = device.settings
+    const before = device.stored?.storage
+    await expect(device.engine.replaceAccessKey(accessKeyId, 'wrong')).rejects.toMatchObject({
+      code: 'storage_rejected',
+    })
+    expect(device.stored?.storage).toBe(before)
+    await device.engine.replaceAccessKey(accessKeyId, secretAccessKey)
+    expect(device.stored?.storage).not.toEqual(before)
+    expect((await device.engine.library()).items).toHaveLength(1)
+    device.lock()
+    await device.unlock(PIN)
+    expect((await device.engine.library()).items).toHaveLength(1)
+    expect(storage.objects.has('vault')).toBe(true)
   })
 })
 
@@ -729,39 +965,58 @@ describe('unlock', () => {
     await expect(device.unlock(PIN)).rejects.toMatchObject({ code: 'pin_incorrect' })
     device.stored = stored
     await device.unlock(PIN)
-    await api.db
-      .prepare('UPDATE enrollments SET share = ? WHERE id = ?')
-      .bind(toBase64Url(randomBytes(32)), toBase64Url(stored.enrollmentId))
-      .run()
+  })
+
+  it('needs no network', async () => {
+    const { device } = await newDevice()
     device.lock()
-    await expect(device.unlock(PIN)).rejects.toMatchObject({ code: 'unwrap_failed' })
+    device.traffic.length = 0
+    device.intercept = () => Promise.reject(new TypeError('network'))
+    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 0 })
+    expect(device.traffic).toEqual([])
   })
 
   it('leaves nothing to test PINs with to someone who lacks only the passkey', async () => {
     const { device } = await newDevice()
     const stored = device.stored as NonNullable<typeof device.stored>
-    const { deviceKey, enrollmentId, salt, credentialId, prfSalt } = stored
-    const row = await api.db
-      .prepare('SELECT pin_verifier FROM enrollments WHERE id = ?')
-      .bind(toBase64Url(enrollmentId))
-      .first<{ pin_verifier: string }>()
-    // The right PIN, the salt, the device key and the server's row.
+    const { deviceKey, enrollmentId, salt, credentialId, prfSalt, vaultId, wrappedVaultKey } =
+      stored
     const pinKey = cheapPinKey(digits(PIN), salt)
-    const matches = async (prf: Bytes) => {
-      const { proof } = await bindPin({ pinKey, deviceKey, enrollmentId, salt, prf })
-      return createHash('sha256').update(proof).digest('base64url') === row?.pin_verifier
+    // The right PIN, the salt and the device key, with what one might guess for the rest.
+    const opens = async (prf: Bytes) => {
+      const message = Buffer.concat([
+        Buffer.from('obscura/v1/device/pin-binding'),
+        enrollmentId,
+        pinKey,
+      ])
+      const boundPin = Buffer.from(await crypto.subtle.sign('HMAC', deviceKey, message))
+      const key = await crypto.subtle.deriveKey(
+        {
+          name: 'HKDF',
+          hash: 'SHA-256',
+          salt,
+          info: Buffer.from('obscura/v1/device/wrap'),
+        },
+        await importSecret(Uint8Array.from(Buffer.concat([boundPin, prf]))),
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['unwrapKey'],
+      )
+      return unwrapVaultKeyForDevice(key, vaultId, enrollmentId, wrappedVaultKey).then(
+        () => true,
+        () => false,
+      )
     }
-    expect(await matches(new Uint8Array(0))).toBe(false)
-    expect(await matches(new Uint8Array(32))).toBe(false)
-    const { prf } = await device.sign(credentialId, prfSalt, new Uint8Array(32))
-    expect(await matches(prf)).toBe(true)
+    expect(await opens(new Uint8Array(0))).toBe(false)
+    expect(await opens(new Uint8Array(32))).toBe(false)
+    expect(await opens(await device.prf(credentialId, prfSalt))).toBe(true)
   })
 
   it('forgets an abandoned recovery before it takes a PIN', async () => {
     const { device, phrase } = await newDevice()
     await device.import(randomBytes(100))
     device.lock()
-    await device.engine.beginRecover(phrase)
+    await device.engine.beginRecover(device.settings, phrase)
     await device.unlock(PIN)
     const { items, damaged } = await device.engine.library()
     expect([items.length, damaged]).toEqual([1, 0])
@@ -777,43 +1032,23 @@ describe('unlock', () => {
 })
 
 describe('recovery on a clean device', () => {
-  it('restores every byte, with a new PIN and passkey, and can evict the lost device', async () => {
-    const { device: lost, phrase } = await newDevice()
+  it('restores every byte, with a new PIN and passkey', async () => {
+    const { device: lost, storage, phrase } = await newDevice()
     const data = randomBytes(3 * CHUNK + 5)
     const { fileId } = await lost.import(data)
     expect(phrase.split(' ')).toHaveLength(24)
 
-    const replacement = new Device(api)
-    await replacement.recover(`  ${phrase.toUpperCase().replaceAll(' ', '\n')} `, '862540', true)
+    const replacement = new Device(storage)
+    await replacement.recover(`  ${phrase.toUpperCase().replaceAll(' ', '\n')} `, '862540')
     expect((await replacement.engine.library()).items).toHaveLength(1)
     expect(sha(await replacement.read(fileId))).toBe(sha(data))
     replacement.lock()
     await replacement.unlock('862540')
-
-    lost.lock()
-    await expect(lost.unlock(PIN)).rejects.toMatchObject({ code: 'unknown_enrollment' })
-  })
-
-  it('keeps the working enrollment when the server refuses the new one', async () => {
-    const { device, phrase } = await newDevice()
-    const before = device.stored
-    device.lock()
-    device.intercept = async ({ url }, forward) =>
-      url.endsWith('enroll/finish')
-        ? Response.json({ error: 'ceremony_expired' }, { status: 410 })
-        : forward()
-    await expect(device.recover(phrase, '862540')).rejects.toMatchObject({
-      code: 'ceremony_expired',
-    })
-    expect(device.stored).toEqual(before)
-    device.intercept = (_, forward) => forward()
-    device.lock()
-    await device.unlock(PIN)
   })
 
   it('refuses a mistyped or foreign phrase', async () => {
-    const { phrase } = await newDevice()
-    const device = new Device(api)
+    const { storage, phrase } = await newDevice()
+    const device = new Device(storage)
     const words = phrase.split(' ')
     const swapped = [words[1], words[0], ...words.slice(2)].join(' ')
     await expect(device.recover(`${phrase} zoo`, PIN)).rejects.toMatchObject({
@@ -926,7 +1161,7 @@ describe('playback ranges', () => {
 })
 
 it('never sends or stores anything readable', async () => {
-  const { device, phrase } = await newDevice()
+  const { device, storage, phrase } = await newDevice()
   const name = 'Passport scan Miranda.HEIC'
   const marker = 'EXIF-PLAINTEXT-MARKER'
   const data = Buffer.concat([Buffer.from(marker), randomBytes(CHUNK), Buffer.from(marker)])
@@ -942,31 +1177,21 @@ it('never sends or stores anything readable', async () => {
   device.lock()
   await device.unlock(PIN)
   await device.engine.library()
+  expect(device.records.size).toBe(1)
 
   const secrets = [name, 'Passport', marker, THUMBNAIL.toString(), PIN, 'image/heic', String(WIDTH)]
+  secrets.push(device.settings.secretAccessKey)
   secrets.push(...phrase.split(' ').map((word) => ` ${word} `))
   const encoded = secrets.flatMap((text) => [text, Buffer.from(text).toString('base64url')])
   const stored: Buffer[] = []
-  for (const key of await api.objects.keys()) {
-    stored.push(Buffer.from(key), await api.objects.read(key))
-  }
-  for (const table of [
-    'vaults',
-    'enrollments',
-    'records',
-    'files',
-    'parts',
-    'sessions',
-    'ceremonies',
-  ]) {
-    const { results } = await api.db.prepare(`SELECT * FROM ${table}`).all()
-    stored.push(Buffer.from(JSON.stringify(results)))
-  }
+  for (const [key, object] of storage.objects) stored.push(Buffer.from(key), object)
+  for (const record of device.records.values()) stored.push(Buffer.from(record))
+  stored.push(Buffer.from(device.stored?.storage as Bytes))
   stored.push(Buffer.from(JSON.stringify([...device.outbox.list.values()])))
   for (const part of device.outbox.parts.values()) stored.push(Buffer.from(part))
   stored.push(Buffer.from(device.memory as Bytes))
-  const sent = device.traffic.map(({ url, headers, body }) =>
-    Buffer.concat([Buffer.from(url + headers), body]),
+  const sent = device.traffic.map(({ path, headers, body }) =>
+    Buffer.concat([Buffer.from(path + headers), body]),
   )
   expect(sent.length).toBeGreaterThan(10)
   for (const text of encoded) {

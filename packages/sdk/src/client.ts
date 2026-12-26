@@ -1,7 +1,7 @@
 // The page's view of the vault: typed operations, no keys. Locking terminates
 // the worker, settles every open call and invalidates everything handed out.
 import type { BenchmarkOptions, BenchmarkReport } from './bench'
-import { type Bytes, fromBase64Url, randomBytes } from './bytes'
+import type { Bytes } from './bytes'
 import type {
   EngineEvent,
   EnrollmentOffer,
@@ -12,13 +12,14 @@ import type {
   Library,
   MediaDetails,
   SessionInfo,
+  StorageSettings,
   UnlockOffer,
   VaultEngine,
+  VaultStatus,
 } from './engine'
 import { ObscuraError } from './errors'
 import { keepOutboxDatabase } from './outbox'
 import { createPasskey, type NewPasskey, usePasskey } from './passkey'
-import type { VaultResponse } from './protocol'
 import {
   type EngineOperation,
   type FromWorker,
@@ -29,7 +30,7 @@ import {
 } from './rpc'
 import { startVaultWorker } from './trusted'
 
-export type LockReason = 'manual' | 'background' | 'inactivity' | 'session-ended'
+export type LockReason = 'manual' | 'background' | 'inactivity'
 
 interface Call {
   resolve(value: unknown): void
@@ -53,7 +54,6 @@ class WorkerSession {
   readonly #urls = new Set<string>()
   readonly #ended = new AbortController()
   #nextId = 1
-  token: string | undefined
 
   constructor(onEvent: (event: EngineEvent) => void) {
     this.#worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
@@ -120,7 +120,6 @@ class WorkerSession {
     this.#ended.abort(new ObscuraError('locked'))
     for (const url of this.#urls) URL.revokeObjectURL(url)
     this.#urls.clear()
-    this.token = undefined
     this.#settle(new ObscuraError('locked'))
   }
 
@@ -138,7 +137,7 @@ class WorkerSession {
 export class Vault {
   constructor(
     private readonly session: WorkerSession,
-    readonly info: Omit<SessionInfo, 'token'>,
+    readonly info: SessionInfo,
   ) {}
 
   /** Aborted when the vault locks. */
@@ -147,10 +146,14 @@ export class Vault {
   }
 
   library = (signal?: AbortSignal): Promise<Library> => this.#call('library', [SIGNAL], { signal })
-  status = (signal?: AbortSignal): Promise<VaultResponse> =>
+  status = (signal?: AbortSignal): Promise<VaultStatus> =>
     this.#call('vaultStatus', [SIGNAL], { signal })
 
-  /** Accepts what the server lists, after `library` reported a difference. */
+  /** Gives this device another access key for the same storage. */
+  replaceAccessKey = (accessKeyId: string, secretAccessKey: string): Promise<void> =>
+    this.#call('replaceAccessKey', [accessKeyId, secretAccessKey])
+
+  /** Accepts what the storage lists, after `library` reported a difference. */
   acceptChanges = (): Promise<void> => this.#call('acceptChanges', [])
 
   /** Notes an import on this device. Nothing is encrypted or sent yet. */
@@ -158,7 +161,7 @@ export class Vault {
   /** Encrypts the file into this device's storage. The item can be used after that. */
   seal = (fileId: string, details: MediaDetails, signal?: AbortSignal): Promise<Item> =>
     this.#call('seal', [fileId, details, SIGNAL], { signal })
-  /** Moves an encrypted item to the server. False if it was deleted elsewhere. */
+  /** Moves an encrypted item to the storage. False if it was deleted elsewhere. */
   upload = (fileId: string, signal?: AbortSignal): Promise<boolean> =>
     this.#call('upload', [fileId, SIGNAL], { signal })
   /** Gives up an unfinished import, but never deletes a finished one. */
@@ -212,7 +215,6 @@ export class ObscuraClient {
   #session: WorkerSession | undefined
   #unlocked = false
   #offer: Promise<UnlockOffer> | undefined
-  #offeredAt = 0
 
   constructor(private readonly events: ClientEvents) {
     navigator.serviceWorker?.addEventListener('message', ({ data, ports }) => {
@@ -229,8 +231,7 @@ export class ObscuraClient {
   #active(): WorkerSession {
     this.#session ??= new WorkerSession((event) => {
       if (event.type === 'import') this.events.onProgress(event)
-      else if (event.type === 'export') this.events.onExported(event)
-      else this.lock('session-ended')
+      else this.events.onExported(event)
     })
     return this.#session
   }
@@ -240,11 +241,11 @@ export class ObscuraClient {
   }
 
   status = (): Promise<{ enrolled: boolean }> => this.#call('status', [])
-  forgetDevice = (): Promise<void> => this.#call('forgetDevice', [])
 
-  beginCreate = (setupCode: string): Promise<EnrollmentOffer> =>
-    this.#call('beginCreate', [setupCode])
-  beginRecover = (phrase: string): Promise<EnrollmentOffer> => this.#call('beginRecover', [phrase])
+  beginCreate = (settings: StorageSettings): Promise<EnrollmentOffer> =>
+    this.#call('beginCreate', [settings])
+  beginRecover = (settings: StorageSettings, phrase: string): Promise<EnrollmentOffer> =>
+    this.#call('beginRecover', [settings, phrase])
 
   /** Starts PIN stretching. Takes ownership of the buffer. */
   submitPin = ({ pin }: PinEntry): Promise<void> => this.#call('stretchPin', [pin], [pin.buffer])
@@ -253,18 +254,13 @@ export class ObscuraClient {
 
   /** Second prompt for browsers that evaluate the PRF only during sign-in. */
   async confirmPasskey(offer: EnrollmentOffer, passkey: NewPasskey): Promise<NewPasskey> {
-    const { prf } = await usePasskey({
-      challenge: randomBytes(32),
-      prfSalt: offer.prfSalt,
-      credentialId: fromBase64Url(passkey.registration.id),
-    })
-    return { ...passkey, prf }
+    const { credentialId } = passkey
+    return { ...passkey, prf: await usePasskey({ prfSalt: offer.prfSalt, credentialId }) }
   }
 
-  async finishEnrollment(passkey: NewPasskey, revokeOthers: boolean): Promise<Vault> {
-    const { registration, prf } = passkey
+  async finishEnrollment({ credentialId, syncable, prf }: NewPasskey): Promise<Vault> {
     if (!prf) throw new ObscuraError('passkey_unsupported', undefined, 'prf')
-    const input = { registration, prf, revokeOthers }
+    const input = { credentialId, syncable, prf }
     return this.#opened(await this.#call('finishEnrollment', [input], [prf.buffer]))
   }
 
@@ -273,11 +269,9 @@ export class ObscuraClient {
     return this.#opened(await this.#call('submitEnrollment', []))
   }
 
-  /** Fetches a challenge ahead of time, so the tap can open the prompt at once. */
+  /** Loads the enrollment ahead of time, so the tap can open the prompt at once. */
   prepareUnlock(): Promise<UnlockOffer> {
-    const stale = Date.now() - this.#offeredAt > 4 * 60_000
-    if (!this.#offer || stale) {
-      this.#offeredAt = Date.now()
+    if (!this.#offer) {
       const offer = this.#call('beginUnlock', [])
       this.#offer = offer
       offer.catch(() => {
@@ -293,38 +287,25 @@ export class ObscuraClient {
     // Runs while the user looks at the passkey prompt.
     const stretching = this.submitPin({ pin })
     stretching.catch(() => {})
-    const { assertion, prf } = await usePasskey(await offer)
+    const prf = await usePasskey(await offer)
     await stretching
-    return this.#opened(await this.#call('unlock', [{ assertion, prf }], [prf.buffer]))
+    return this.#opened(await this.#call('unlock', [{ prf }], [prf.buffer]))
   }
 
-  #opened({ token, ...info }: SessionInfo): Vault {
-    const session = this.#active()
-    session.token = token
+  #opened(info: SessionInfo): Vault {
     this.#unlocked = true
-    return new Vault(session, info)
+    return new Vault(this.#active(), info)
   }
 
   /** Synchronous on purpose: nothing may run between the request and the lock. */
   lock(reason: LockReason): void {
     const session = this.#session
     const wasUnlocked = this.#unlocked
-    const token = session?.token
     this.#session = undefined
     this.#unlocked = false
     this.#offer = undefined
     session?.end()
     navigator.serviceWorker?.controller?.postMessage({ type: 'lock' })
-    if (token) {
-      // The worker is gone, so the page revokes the server session itself.
-      fetch('/api/session', {
-        method: 'DELETE',
-        headers: { authorization: `Bearer ${token}` },
-        cache: 'no-store',
-        credentials: 'omit',
-        keepalive: true,
-      }).catch(() => {})
-    }
     if (wasUnlocked) this.events.onLock(reason)
   }
 }

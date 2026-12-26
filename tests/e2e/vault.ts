@@ -9,10 +9,14 @@ import {
   type TestInfo,
 } from '@playwright/test'
 import { createSoftAuthenticator } from '../support/authenticator'
-import { Network } from '../support/proxy'
+import { Network } from '../support/network'
+import { S3 } from '../support/s3'
 
 export const PIN = '493817'
-export const SETUP_CODE = process.env.OBSCURA_SETUP_CODE ?? 'local-setup-code'
+export const STORAGE_KEY = {
+  id: process.env.OBSCURA_STORAGE_KEY_ID ?? S3.accessKeyId,
+  secret: process.env.OBSCURA_STORAGE_SECRET ?? S3.secretAccessKey,
+}
 export const fixture = (name: string) => `tests/fixtures/${name}.jpg`
 
 export interface Observed {
@@ -22,16 +26,13 @@ export interface Observed {
 
 export const test = base.extend<{ observed: Observed; network: Network }>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names from the pattern.
-  network: async ({}, use, info) => {
-    const network = await Network.start(info.project.use.baseURL as string)
+  network: async ({}, use) => {
+    const network = await Network.start({ capBytes: 9_000_000_000 })
     await use(network)
     network.stop()
   },
   // Passkeys belong to one origin, so a real deployment is visited directly.
-  baseURL: ({ network }, use, info) => {
-    const target = info.project.use.baseURL as string
-    return use(target.startsWith('https:') ? target : network.url)
-  },
+  baseURL: ({ network }, use) => use(process.env.OBSCURA_URL ?? network.url),
   observed: [
     async ({ context }, use) => {
       const observed: Observed = { problems: [] }
@@ -115,8 +116,7 @@ export async function createVault(page: Page): Promise<string> {
   await page.getByRole('button', { name: 'Create a vault' }).click()
   const inSafari = page.getByRole('button', { name: 'Continue in Safari instead' })
   if (await inSafari.isVisible()) await inSafari.click()
-  await page.getByLabel(/It was generated/).fill(SETUP_CODE)
-  await page.getByRole('button', { name: 'Continue' }).click()
+  await enterStorageKey(page)
   await choosePin(page)
   const phrase = await readPhrase(page)
   await page.getByRole('button', { name: 'I wrote them down' }).click()
@@ -124,6 +124,12 @@ export async function createVault(page: Page): Promise<string> {
   await addPasskey(page)
   await waitForLibrary(page)
   return phrase.join(' ')
+}
+
+export async function enterStorageKey(page: Page, { id, secret } = STORAGE_KEY): Promise<void> {
+  await page.getByLabel('Access key ID').fill(id)
+  await page.getByLabel('Secret access key').fill(secret)
+  await page.getByRole('button', { name: 'Continue' }).click()
 }
 
 export async function choosePin(page: Page, pin = PIN): Promise<void> {
@@ -172,7 +178,7 @@ export const chooseFiles = (page: Page, files: Files) =>
 
 export const tiles = (page: Page) => page.getByRole('button', { name: /^(Photo|Video), / })
 
-/** Waits until everything that was imported is on the server. */
+/** Waits until everything that was imported is in the storage. */
 export async function settled(page: Page): Promise<void> {
   await expect(page.getByRole('button', { name: /not uploaded yet$/ })).toHaveCount(0)
   await expect(page.getByText(/^(Encrypting|Uploading) \d+/)).toBeHidden()

@@ -1,7 +1,6 @@
 // Message shapes between the page and the vault worker.
 import type { EngineEvent, VaultEngine } from './engine'
-import type { ErrorCode } from './errors'
-import type { AttemptState } from './protocol'
+import type { AttemptState, ErrorCode } from './errors'
 
 /** Operations the page may call. Nothing here can return key material. */
 export type EngineOperation = {

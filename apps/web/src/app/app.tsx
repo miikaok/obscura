@@ -7,7 +7,7 @@ import { Loader } from '../components/loader'
 import { Button } from '../components/ui/button'
 import { Sheet } from '../components/ui/sheet'
 import { useStore } from '../lib/store'
-import { ServerChanges } from '../screens/changes-sheet'
+import { StorageChanges } from '../screens/changes-sheet'
 import { CreateVault } from '../screens/create'
 import { DeleteItem } from '../screens/delete-sheet'
 import { ExportOriginal } from '../screens/export-sheet'
@@ -15,6 +15,7 @@ import { Library } from '../screens/library'
 import { LockScreen } from '../screens/lock-screen'
 import { RecoverVault } from '../screens/recover'
 import { Settings } from '../screens/settings'
+import { ReplaceStorageKey } from '../screens/storage-key'
 import { TransferList } from '../screens/transfers'
 import { Viewer } from '../screens/viewer'
 import { Welcome } from '../screens/welcome'
@@ -59,7 +60,7 @@ function Screen() {
         </main>
       )
     case 'welcome':
-      return <Welcome unfinished={current.unfinished} />
+      return <Welcome />
     case 'create':
       return <CreateVault />
     case 'recover':
@@ -111,11 +112,14 @@ function Layers({ session }: { session: VaultSession }) {
       <Sheet open={top === 'transfers'} onClose={closeLayer} title="Imports">
         <TransferList />
       </Sheet>
-      <Sheet open={top === 'changes'} onClose={closeLayer} title="Changed on the server">
-        <ServerChanges />
+      <Sheet open={top === 'changes'} onClose={closeLayer} title="Changed in the storage">
+        <StorageChanges />
       </Sheet>
       <Sheet open={top === 'settings'} onClose={closeLayer} title="Settings">
         <Settings />
+      </Sheet>
+      <Sheet open={top === 'storage-key'} onClose={closeLayer} title="Replace the storage key">
+        <ReplaceStorageKey />
       </Sheet>
       <Sheet open={top === 'device-test'} onClose={closeLayer} title="Test this device">
         <Suspense fallback={<Loader label="Loading" className="mx-auto my-10" />}>

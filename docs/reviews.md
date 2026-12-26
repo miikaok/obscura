@@ -4,6 +4,33 @@ Reviews so far were done by separate AI reviewers that had not written the code 
 about expected results. **They do not replace the professional review that the release checklist asks
 for.** None found a way to the plaintext or the vault key without the factors.
 
+The first reviews below are about an earlier version with a server of its own. That server is gone, and
+with it the findings that concern only it. They stay here for the record.
+
+## Without a server (26 December 2026)
+
+One reviewer, with the requirements but without our opinion of the code. No way to keys, names or the
+PIN, but eleven defects. Two could lose the only copy of a finished item. All are fixed, each with a
+regression test unless noted. Most are in [`races.test.ts`](../packages/sdk/tests/races.test.ts).
+
+| Finding | Severity |
+| --- | --- |
+| Device A gives an import a new name because B cancelled it. If A lost its connection before the old name was gone, the next look at the library deleted the only copy | **Critical** |
+| A cancellation that was taken back could hide from the publisher while parts were already being removed | **Critical** |
+| A second window could discard an import that the first one had just finished | High |
+| Deleting an item in a second window did not reach the storage if that window did not know about the upload | High |
+| By hiding a record and replaying an old one, a dishonest storage could get the app to delete parts of a good item | High |
+| One record that could not be read hid the whole library | Medium |
+| On a connection below about 1 Mbit/s all uploads ran into the same time limit again and again | Medium |
+| A cut-off list of objects was taken for complete | Low |
+| Replacing the storage key could bring back an enrollment that was destroyed in the meantime | Low |
+| A new storage key that may delete was not used for that until the next unlock | Low |
+| The security policy allowed the provider's whole address, not only the bucket (not covered by a test) | Low |
+
+While fixing these we found that two windows could overwrite each other's memory of the vault. That is
+fixed and tested as well. The reviewer did not test real browsers or a real iPhone, and nobody has reviewed
+the fixes again.
+
 ## Server: accounts, sessions, storage (26 December 2026)
 
 | Finding                                                                                                 | Result                                                                                            |

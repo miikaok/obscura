@@ -9,6 +9,7 @@ export type Layer =
   | { type: 'transfers' }
   | { type: 'changes' }
   | { type: 'settings' }
+  | { type: 'storage-key' }
   | { type: 'device-test' }
 
 export const layers = new Store<readonly Layer[]>([])

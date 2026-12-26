@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs the given specs in Chromium and WebKit at the same time against
-# OBSCURA_URL and prints a short summary. Logs: test-results/{chromium,webkit}.log
+# Runs the given specs in Chromium and WebKit at the same time and
+# prints a short summary. Logs: test-results/{chromium,webkit}.log
 cd "$(dirname "$0")/.." && mkdir -p test-results
 npx playwright test "$@" --project=chromium --reporter=line --output test-results/chromium >test-results/chromium.log 2>&1 &
 scripts/e2e-webkit.sh "$@" --project=webkit --reporter=line --output test-results/webkit >test-results/webkit.log 2>&1 &

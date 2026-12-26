@@ -52,6 +52,8 @@ pub enum Kind {
     WrappedVaultKeyRecovery = 7,
     /// What one device remembers about the vault.
     DeviceMemory = 8,
+    /// How one device signs in to the storage.
+    StorageAccess = 9,
 }
 
 impl From<Kind> for core::Kind {
@@ -65,6 +67,7 @@ impl From<Kind> for core::Kind {
             Kind::WrappedVaultKeyDevice => Self::WrappedVaultKeyDevice,
             Kind::WrappedVaultKeyRecovery => Self::WrappedVaultKeyRecovery,
             Kind::DeviceMemory => Self::DeviceMemory,
+            Kind::StorageAccess => Self::StorageAccess,
         }
     }
 }
@@ -111,6 +114,12 @@ pub fn record_aad(vault_id: &[u8], record_id: &[u8], revision: u32) -> JsResult<
 #[wasm_bindgen(js_name = deviceMemoryAad)]
 pub fn device_memory_aad(vault_id: &[u8]) -> JsResult<Vec<u8>> {
     Ok(core::device_memory_aad(&id(vault_id)?))
+}
+
+/// Associated data for the storage credentials that a device keeps.
+#[wasm_bindgen(js_name = storageAccessAad)]
+pub fn storage_access_aad(vault_id: &[u8], enrollment_id: &[u8]) -> JsResult<Vec<u8>> {
+    Ok(core::storage_access_aad(&id(vault_id)?, &id(enrollment_id)?))
 }
 
 /// Associated data for a wrapped file key.

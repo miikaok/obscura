@@ -11,7 +11,6 @@
       "!**/test-results*",
       "!**/playwright-report",
       "!**/.wrangler",
-      "!apps/api/wrangler.dev.json",
       "!**/.tools",
       "!**/*.md",
       "!vectors",

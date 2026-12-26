@@ -4,7 +4,7 @@
 import type { Bytes } from './bytes'
 import { type Schema, transact } from './database'
 import { ObscuraError } from './errors'
-import type { Base64Url, PartName } from './protocol'
+import type { Base64Url, PartName } from './layout'
 
 export interface SealedPart {
   name: PartName
@@ -25,8 +25,10 @@ export interface OutboxEntry {
   draft: Base64Url
   /** Set when every part is stored here. From then on no key is needed. */
   sealed?: { record: Base64Url; parts: SealedPart[] }
-  /** Set before the server first hears of this import. */
+  /** Set before the storage first hears of this import. */
   announced?: boolean
+  /** The record it had before another device gave it up. To be deleted. */
+  formerId?: Base64Url
 }
 
 export interface Outbox {
@@ -34,8 +36,13 @@ export interface Outbox {
   add(entry: OutboxEntry): Promise<void>
   /** Fails with `not_found` if the entry was removed, maybe by another tab. */
   update(entry: OutboxEntry): Promise<void>
-  /** Removes the entry and all of its parts, or nothing. */
-  remove(fileId: string): Promise<void>
+  /**
+   * Removes the entry and all of its parts, or nothing. With a condition, that is
+   * checked in the same step. Returns whether there was something to remove.
+   */
+  remove(fileId: string, condition?: (entry: OutboxEntry) => boolean): Promise<boolean>
+  /** Runs an upload. A second window that wants the same one waits. */
+  claim<T>(fileId: string, signal: AbortSignal, run: () => Promise<T>): Promise<T>
   write(fileId: string, name: PartName, part: Bytes): Promise<void>
   read(fileId: string, name: PartName): Promise<Bytes | undefined>
   /** A rough figure from the browser. */
@@ -118,14 +125,27 @@ export const browserOutbox: Outbox = {
     })
     if (found === undefined) throw new ObscuraError('not_found')
   },
-  remove: async (fileId) => {
+  remove: async (fileId, condition = () => true) => {
+    if (!(await exists())) return false
+    let removed = false
     await access('readwrite', (entries, parts) => {
-      // An array sorts after every number and string, so this covers all names.
-      parts.delete(IDBKeyRange.bound([fileId], [fileId, []]))
-      return entries.delete(fileId)
+      const found: IDBRequest<OutboxEntry | undefined> = entries.get(fileId)
+      found.onsuccess = () => {
+        if (!found.result || !condition(found.result)) return
+        removed = true
+        // An array sorts after every number and string, so this covers all names.
+        parts.delete(IDBKeyRange.bound([fileId], [fileId, []]))
+        entries.delete(fileId)
+      }
+      return found
     })
-    await removeIfEmpty()
+    if (removed) await removeIfEmpty()
+    return removed
   },
+  claim: (fileId, signal, run) =>
+    navigator.locks.request(`${SCHEMA.name}/upload/${fileId}`, { signal }, run) as Promise<
+      Awaited<ReturnType<typeof run>>
+    >,
   write: async (fileId, name, part) => {
     // Flushed to disk together with the entry that declares the parts complete.
     await access(

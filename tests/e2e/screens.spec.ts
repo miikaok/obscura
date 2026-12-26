@@ -8,6 +8,7 @@ import {
   choosePin,
   createVault,
   enterPin,
+  enterStorageKey,
   expect,
   filmFile,
   fixture,
@@ -16,7 +17,7 @@ import {
   openApp,
   readPhrase,
   reveal,
-  SETUP_CODE,
+  STORAGE_KEY,
   settled,
   tapControl,
   test,
@@ -71,12 +72,10 @@ test('every screen', async ({ page, observed, network }, info) => {
     await shoot('install')
     await inSafari.click()
   }
-  await page.getByLabel(/It was generated/).fill('wrong-code')
-  await page.getByRole('button', { name: 'Continue' }).click()
+  await enterStorageKey(page, { ...STORAGE_KEY, secret: 'mistyped' })
   await expect(page.getByRole('alert')).toBeVisible()
-  await shoot('setup-code-error')
-  await page.getByLabel(/It was generated/).fill(SETUP_CODE)
-  await page.getByRole('button', { name: 'Continue' }).click()
+  await shoot('storage-key-error')
+  await enterStorageKey(page)
   await shoot('choose-pin')
   await choosePin(page)
   await shoot('recovery-phrase-hidden')
@@ -116,6 +115,9 @@ test('every screen', async ({ page, observed, network }, info) => {
   await page.getByRole('button', { name: 'Settings' }).click()
   await expect(page.getByText(/used$/)).toBeVisible()
   await shoot('settings')
+  await page.getByRole('button', { name: /^Replace the storage key/ }).click()
+  await shoot('replace-storage-key')
+  await page.goBack()
   await page.getByRole('button', { name: /Test this device/ }).click()
   await shoot('device-test')
   await page.goBack()
@@ -130,8 +132,11 @@ test('every screen', async ({ page, observed, network }, info) => {
   await expect(page.getByRole('alert')).toHaveText('Wrong PIN.')
   await shoot('wrong-pin')
   await page.getByRole('button', { name: 'Recover' }).click()
+  await shoot('recover-storage-key')
+  await enterStorageKey(page)
   await page.getByLabel(/All 24 words/).fill('abandon ability able')
   await shoot('recover')
+  await page.getByRole('button', { name: 'Back' }).click()
   await page.getByRole('button', { name: 'Back' }).click()
   await unlock(page)
 })
@@ -164,15 +169,15 @@ test('difficult states', async ({ page, observed, network }, info) => {
   await settled(page)
 
   network.rewrite = ({ path }, body) =>
-    path.startsWith('/api/records') ? '{"records":[],"next":null}' : body
+    path.startsWith('?') ? body.replace(/<Contents>.*<\/Contents>/s, '') : body
   await page.getByRole('button', { name: 'Lock now' }).click()
   await unlock(page)
   await shoot('missing')
   await page.getByRole('button', { name: /^6 items you did not delete are missing/ }).click()
-  await shoot('changed-on-the-server')
+  await shoot('changed-in-the-storage')
   network.rewrite = undefined
   await page.getByRole('button', { name: 'Check again' }).click()
-  await expect(page.getByText('The server and this device agree.')).toBeVisible()
+  await expect(page.getByText('The storage and this device agree.')).toBeVisible()
   await page.goBack()
   await expect(tiles(page)).toHaveCount(6)
 
@@ -223,6 +228,7 @@ test('difficult states', async ({ page, observed, network }, info) => {
   await page.evaluate(() => document.documentElement.style.removeProperty('font-size'))
 
   await page.getByRole('button', { name: 'Recover' }).click()
+  await enterStorageKey(page)
   await page.getByLabel(/All 24 words/).fill('abandon ability able')
   await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '336px'))
   await shoot('keyboard')

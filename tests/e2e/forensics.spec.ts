@@ -1,7 +1,7 @@
 // Plays the investigator: stores the kinds of pictures people keep in a vault,
 // then searches everything that is left behind for them. The debugger's heap
 // snapshots cover memory, the profile folder covers the disk of the device, and
-// OBSCURA_STATE covers the database and bucket of the server.
+// the test's own storage covers a copy of the bucket.
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
@@ -25,6 +25,7 @@ import {
   fixture,
   installPasskeys,
   PIN,
+  STORAGE_KEY,
   settled,
   test,
   tiles,
@@ -160,11 +161,11 @@ async function heapOf(session: CDPSession): Promise<Map<string, string>> {
   return heldText(parts.join(''))
 }
 
-test('a search of memory, disk and server finds none of it', async ({
+test('a search of memory, disk and storage finds none of it', async ({
   browserName,
   network,
   viewport,
-}, info) => {
+}) => {
   test.setTimeout(150_000)
   const profile = mkdtempSync(join(tmpdir(), 'obscura-profile-'))
   const source = mkdtempSync(join(tmpdir(), 'obscura-source-'))
@@ -202,6 +203,8 @@ test('a search of memory, disk and server finds none of it', async ({
     const words = phrase.split(' ')
     evidence.set('recovery phrase', Buffer.from(words.slice(0, 4).join(' ')))
     evidence.set('recovery words', Buffer.from(words.slice(0, 4).join('","')))
+    evidence.set('storage key', Buffer.from(STORAGE_KEY.secret))
+    evidence.set('storage key as UTF-16', Buffer.from(STORAGE_KEY.secret, 'utf16le'))
 
     await test.step('disk, while uploads wait on this device', async () => {
       await expect(page.getByRole('button', { name: /not uploaded yet$/ })).not.toHaveCount(0)
@@ -236,17 +239,17 @@ test('a search of memory, disk and server finds none of it', async ({
       expect(filesBelow(profile).length).toBeGreaterThan(5)
       expect(search(profile, evidence)).toEqual([])
     })
-    await test.step('a full copy of the server', () => {
-      const state = process.env.OBSCURA_STATE
-      if (!state) return info.annotations.push({ type: 'skipped', description: 'OBSCURA_STATE' })
-      const stored = [...network.exchanges].find(
-        ({ method, path }) => method === 'PUT' && path.endsWith('/parts/0'),
+    await test.step('a full copy of the storage', () => {
+      const stored = [...network.objects].map(([key, body]) =>
+        Buffer.concat([Buffer.from(key), body]),
       )
-      if (!stored) throw new Error('no upload')
-      // Proves that the search looks in the right place.
-      const control = new Map([['ciphertext', stored.body.subarray(100, 132)]])
-      expect(search(state, control).length).toBeGreaterThan(0)
-      expect(search(state, evidence)).toEqual([])
+      expect(stored.length).toBeGreaterThan(planted.length * 3)
+      for (const [label, needle] of evidence) {
+        expect(
+          stored.some((object) => object.includes(needle)),
+          label,
+        ).toBe(false)
+      }
     })
   } finally {
     await context.close().catch(() => {})
@@ -262,6 +265,7 @@ async function memory(page: Page, planted: Evidence[], phrase: string) {
     ...planted.map(({ kind, path }) => [kind, path.split(' ').at(-1)?.slice(0, 24) ?? ''] as const),
     ['recovery phrase', words.slice(0, 4).join(' ')],
     ['recovery words', words.slice(0, 4).join('","')],
+    ['storage key', STORAGE_KEY.secret],
   ])
   const present = (heap: Map<string, string>) => {
     const found: string[] = []

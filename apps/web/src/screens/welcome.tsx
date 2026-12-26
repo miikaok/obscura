@@ -5,7 +5,7 @@ import { phase } from '../app/session'
 import { Button } from '../components/ui/button'
 import { Step } from './step'
 
-export function Welcome({ unfinished }: { unfinished?: boolean | undefined }) {
+export function Welcome() {
   const [installing, setInstalling] = useState(false)
   if (installing) return <Install onBack={() => setInstalling(false)} />
   const start = () => {
@@ -25,12 +25,6 @@ export function Welcome({ unfinished }: { unfinished?: boolean | undefined }) {
           A dark room for your photos and videos. They are encrypted on this device before they are
           stored, and only you hold the keys.
         </p>
-        {unfinished && (
-          <p role="alert" className="mt-5 max-w-80 text-[0.9375rem] leading-snug text-danger">
-            The last setup did not finish. If you were creating a vault, start again: the phrase
-            from that attempt opens nothing. If you were recovering one, your phrase still works.
-          </p>
-        )}
         <div className="mt-8 flex flex-col gap-2">
           <Button onClick={start}>Create a vault</Button>
           <Button variant="quiet" onClick={() => phase.set({ name: 'recover' })}>

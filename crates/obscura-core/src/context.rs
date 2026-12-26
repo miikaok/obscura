@@ -109,7 +109,7 @@ impl FileContext {
     }
 }
 
-/// Associated data for an item record. Binding the revision stops the server
+/// Associated data for an item record. Binding the revision stops the storage
 /// from presenting an old record under a new revision number.
 #[must_use]
 pub fn record_aad(vault_id: &Id, record_id: &Id, revision: u32) -> Vec<u8> {
@@ -125,6 +125,15 @@ pub fn record_aad(vault_id: &Id, record_id: &Id, revision: u32) -> Vec<u8> {
 pub fn device_memory_aad(vault_id: &Id) -> Vec<u8> {
     let mut aad = prefix_bytes(Kind::DeviceMemory, Suite::default()).to_vec();
     aad.extend_from_slice(vault_id);
+    aad
+}
+
+/// Associated data for the storage credentials that a device keeps.
+#[must_use]
+pub fn storage_access_aad(vault_id: &Id, enrollment_id: &Id) -> Vec<u8> {
+    let mut aad = prefix_bytes(Kind::StorageAccess, Suite::default()).to_vec();
+    aad.extend_from_slice(vault_id);
+    aad.extend_from_slice(enrollment_id);
     aad
 }
 

@@ -8,7 +8,7 @@ import { asObscuraError, ObscuraError } from './errors'
 import { hashFile } from './media'
 import { browserOutbox } from './outbox'
 import { type FromWorker, PROGRESS, SIGNAL, type ToWorker } from './rpc'
-import { indexedDbMemory, indexedDbStore, type KdfParams } from './store'
+import { indexedDbMemory, indexedDbRecords, indexedDbStore, type KdfParams } from './store'
 import { startKdfWorker } from './trusted'
 
 const send = (message: FromWorker, transfer: Transferable[] = []) =>
@@ -19,6 +19,7 @@ const engine = new VaultEngine(
     fetch: (url, init) => fetch(url, init),
     store: indexedDbStore,
     memory: indexedDbMemory,
+    records: indexedDbRecords,
     outbox: browserOutbox,
     stretchPin,
   },

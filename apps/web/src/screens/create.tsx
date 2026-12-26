@@ -1,33 +1,41 @@
 import type { EnrollmentOffer } from '@obscura/sdk'
 import { useMemo, useState } from 'react'
 import { client, phase } from '../app/session'
-import { Loader } from '../components/loader'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
-import { messageFor } from '../lib/messages'
 import { ChoosePin, PasskeyStep } from './setup'
 import { Step } from './step'
+import { StorageKeyStep } from './storage-key'
 
-type Stage = 'code' | 'pin' | 'phrase' | 'check' | 'passkey'
-const order: Stage[] = ['code', 'pin', 'phrase', 'check', 'passkey']
+type Stage = 'key' | 'pin' | 'phrase' | 'check' | 'passkey'
+const order: Stage[] = ['key', 'pin', 'phrase', 'check', 'passkey']
 
 export function CreateVault() {
-  const [stage, setStage] = useState<Stage>('code')
+  const [stage, setStage] = useState<Stage>('key')
   const [offer, setOffer] = useState<EnrollmentOffer>()
   const [failure, setFailure] = useState<string>()
   const position = { step: order.indexOf(stage) + 1, steps: order.length }
 
-  if (stage === 'code' || !offer) {
+  if (stage === 'key' || !offer) {
     return (
-      <SetupCode
+      <StorageKeyStep
         {...position}
         failure={failure}
-        onOffer={(next) => {
-          setOffer(next)
+        onBack={() => {
+          client.lock('manual')
+          phase.set({ name: 'welcome' })
+        }}
+        onDone={async (settings) => {
+          setOffer(await client.beginCreate(settings))
           setFailure(undefined)
           setStage('pin')
         }}
-      />
+      >
+        <p>
+          You create it at your storage provider, for this one bucket. It lets this device read,
+          write and delete the encrypted files, but it cannot decrypt them.
+        </p>
+      </StorageKeyStep>
     )
   }
   const words = offer.recoveryPhrase?.split(' ') ?? []
@@ -50,81 +58,15 @@ export function CreateVault() {
         <PasskeyStep
           {...position}
           offer={offer}
-          revokeOthers={false}
           onRestart={(message) => {
             client.lock('manual')
             setOffer(undefined)
             setFailure(message)
-            setStage('code')
+            setStage('key')
           }}
         />
       )
   }
-}
-
-interface SetupCodeProps {
-  step: number
-  steps: number
-  failure: string | undefined
-  onOffer: (offer: EnrollmentOffer) => void
-}
-
-function SetupCode({ failure, onOffer, ...position }: SetupCodeProps) {
-  const [code, setCode] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [problem, setProblem] = useState(failure)
-
-  const submit = async () => {
-    setBusy(true)
-    setProblem(undefined)
-    try {
-      onOffer(await client.beginCreate(code.trim()))
-    } catch (error) {
-      setProblem(messageFor(error))
-      setBusy(false)
-    }
-  }
-  return (
-    <Step
-      title="Enter the setup code"
-      {...position}
-      onBack={() => {
-        client.lock('manual')
-        phase.set({ name: 'welcome' })
-      }}
-      footer={
-        <Button form="setup-code" type="submit" disabled={busy || !code.trim()}>
-          {busy ? <Loader label="Checking" className="size-6" /> : 'Continue'}
-        </Button>
-      }
-    >
-      <form
-        id="setup-code"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void submit()
-        }}
-      >
-        <label htmlFor="code" className="mt-3 block text-[1.0625rem] leading-snug text-muted">
-          It was generated when this Obscura server was deployed, and keeps strangers from creating
-          vaults on it.
-        </label>
-        <input
-          id="code"
-          value={code}
-          onChange={(event) => setCode(event.target.value)}
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="next"
-          aria-invalid={Boolean(problem)}
-          className="mt-6 h-14 w-full rounded-2xl border border-line bg-raised px-4 font-mono text-[1.0625rem] tracking-wide outline-none select-text focus:border-accent"
-        />
-        {problem && <ErrorText className="mt-3">{problem}</ErrorText>}
-      </form>
-    </Step>
-  )
 }
 
 interface PhraseProps {
@@ -167,11 +109,12 @@ function RecoveryPhrase({ words, onDone, ...position }: PhraseProps) {
       ) : (
         <>
           <p className="mt-3 text-[1.0625rem] leading-snug text-muted">
-            They open the vault if you lose this phone or forget the PIN.
+            These 24 words open the vault if you lose this phone or forget the PIN. You do not need
+            them for everyday unlocking, so there is nothing to memorize.
           </p>
           <p className="mt-4 text-[1.0625rem] leading-snug text-light">
             If you lose both the phone and the words, nobody can open the vault. There is no reset,
-            and nobody can help, not even whoever runs the server.
+            and nobody can help, not even your storage provider.
           </p>
           <p className="mt-4 text-[1.0625rem] leading-snug text-muted">
             Use paper, and keep it away from the phone. A screenshot can end up in iCloud Photos.

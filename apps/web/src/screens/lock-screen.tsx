@@ -10,7 +10,6 @@ import { codeOf, messageFor } from '../lib/messages'
 
 const reasons: Partial<Record<LockReason, string>> = {
   inactivity: 'Locked after two minutes without activity.',
-  'session-ended': 'The session ended. Unlock to continue.',
 }
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
@@ -20,20 +19,16 @@ export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
   const [opening, setOpening] = useState(false)
   // A new object per failure, so that repeating the same mistake shakes again.
   const [failure, setFailure] = useState<{ text: string; retryAt: number }>()
-  const [lost, setLost] = useState<'recoverable' | 'unknown'>()
+  const [lost, setLost] = useState(false)
   const remaining = useCountdown(failure?.retryAt ?? 0)
 
-  // The challenge is fetched early: iOS opens the passkey prompt only shortly
-  // after a tap, and a round trip in between could cost that permission.
+  // Loaded early: iOS opens the passkey prompt only shortly after a tap, and
+  // anything slow in between could cost that permission.
   useEffect(() => {
     const prepare = () => {
       if (document.visibilityState !== 'visible') return
       client.prepareUnlock().catch((error: unknown) => {
-        if (codeOf(error) === 'not_enrolled')
-          return phase.set({ name: 'welcome', unfinished: true })
-        if (codeOf(error) !== 'unknown_enrollment') return
-        setLost('unknown')
-        setFailure({ text: messageFor(error), retryAt: 0 })
+        if (codeOf(error) === 'not_enrolled') phase.set({ name: 'welcome' })
       })
     }
     prepare()
@@ -57,21 +52,14 @@ export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
     } catch (error) {
       if (codeOf(error) === 'locked') return setBusy(false)
       setFailure(describe(error))
-      const gone = ['enrollment_destroyed', 'unknown_enrollment', 'not_enrolled', 'unwrap_failed']
       const code = codeOf(error)
-      if (code && gone.includes(code)) {
-        setLost(code === 'unknown_enrollment' ? 'unknown' : 'recoverable')
-      } else client.prepareUnlock().catch(() => {})
+      if (code === 'enrollment_destroyed' || code === 'not_enrolled') setLost(true)
+      else client.prepareUnlock().catch(() => {})
       setBusy(false)
     }
   }
 
   const recover = () => phase.set({ name: 'recover' })
-  // Without this, a browser that a deleted vault left behind is stuck here.
-  const startOver = async () => {
-    await client.forgetDevice()
-    phase.set({ name: 'welcome' })
-  }
   return (
     <main className="screen items-center pt-[max(calc(var(--inset-top)+0.5rem),4vh)] pb-[max(calc(var(--inset-bottom)+0.5rem),2.5vh)]">
       <div className="scroller flex w-full flex-1 flex-col items-center justify-evenly gap-4 px-6 short:grid short:grid-cols-2 short:grid-rows-2 short:place-items-center">
@@ -86,14 +74,9 @@ export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
             <p role="alert" className="text-[0.9375rem] leading-snug text-muted">
               {failure?.text}
             </p>
-            <div className="flex w-full flex-col gap-2">
-              <Button onClick={recover}>Use recovery phrase</Button>
-              {lost === 'unknown' && (
-                <Button variant="quiet" onClick={startOver}>
-                  Set up from the beginning
-                </Button>
-              )}
-            </div>
+            <Button className="w-full" onClick={recover}>
+              Use recovery phrase
+            </Button>
           </div>
         ) : (
           <PinPad

@@ -3,8 +3,8 @@ import { type Bytes, toHex } from './bytes'
 import { core, type FileContext, type Manifest } from './core'
 import { ObscuraError } from './errors'
 import type { FileKeys } from './keys'
+import type { PartName } from './layout'
 import { exportChunks, openChunk } from './pipeline'
-import type { PartName } from './protocol'
 import type { StreamReply, StreamRequest } from './stream'
 
 /** Decrypted chunks kept per open file. Bounds memory during playback. */

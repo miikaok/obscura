@@ -10,7 +10,4 @@ playwright-report/
 .setup-code
 *.log
 .tools/
-apps/api/wrangler.dev.json
-.setup-code.json
 .storage.env
-apps/api/wrangler.deploy.json

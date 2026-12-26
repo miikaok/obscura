@@ -18,7 +18,7 @@ import { Logo } from '../components/logo'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
 import { formatDate, formatDuration } from '../lib/format'
-import { messageFor } from '../lib/messages'
+import { codeOf, messageFor } from '../lib/messages'
 import { useStore } from '../lib/store'
 import { ACCEPT } from '../media/describe'
 import { TransferTray } from './transfers'
@@ -81,8 +81,8 @@ export function Library() {
             className="flex w-full items-center justify-between gap-3 px-5 pb-3 text-left text-[0.9375rem] leading-snug text-danger active:opacity-70"
           >
             {missing.length > 0
-              ? `${missing.length === 1 ? 'One item' : `${missing.length} items`} you did not delete ${missing.length === 1 ? 'is' : 'are'} missing from the server.`
-              : `${returned.length === 1 ? 'A deleted item is' : `${returned.length} deleted items are`} back on the server.`}
+              ? `${missing.length === 1 ? 'One item' : `${missing.length} items`} you did not delete ${missing.length === 1 ? 'is' : 'are'} missing from the storage.`
+              : `${returned.length === 1 ? 'A deleted item is' : `${returned.length} deleted items are`} back in the storage.`}
             <ChevronRight
               className="size-5 shrink-0 text-faint"
               strokeWidth={1.75}
@@ -111,6 +111,11 @@ export function Library() {
           <Button size="pill" variant="secondary" onClick={() => query.refetch()}>
             Try again
           </Button>
+          {codeOf(query.error) === 'storage_rejected' && (
+            <Button size="pill" variant="quiet" onClick={() => openLayer({ type: 'storage-key' })}>
+              Enter a new storage key
+            </Button>
+          )}
         </div>
       ) : empty && !missing.length ? (
         <div className="flex flex-1 flex-col items-center justify-center px-10 pb-10 text-center">

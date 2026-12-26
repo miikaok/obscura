@@ -36,7 +36,6 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:core
       - run: npm run test:sdk
-      - run: npm run test:api
 
   browsers:
     runs-on: ubuntu-24.04
@@ -80,9 +79,17 @@ jobs:
         with:
           node-version: 26
       - run: npm ci --ignore-scripts
+      # Installed apps keep the address of the storage in their security policy.
       - run: npm run build
+        env:
+          STORAGE_URL: ${{ secrets.STORAGE_URL }}
+          STORAGE_REGION: ${{ secrets.STORAGE_REGION }}
+          STORAGE_CAP_BYTES: ${{ vars.STORAGE_CAP_BYTES }}
       # The token is visible to this step only.
       - run: npm run deploy -- --prebuilt
         env:
+          STORAGE_URL: ${{ secrets.STORAGE_URL }}
+          STORAGE_REGION: ${{ secrets.STORAGE_REGION }}
+          STORAGE_CAP_BYTES: ${{ vars.STORAGE_CAP_BYTES }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

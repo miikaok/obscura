@@ -1,7 +1,7 @@
 // Steps shared by creating a vault and recovering one: PIN, then passkey.
-import { type EnrollmentOffer, type NewPasskey, ObscuraError } from '@obscura/sdk'
+import type { EnrollmentOffer, NewPasskey } from '@obscura/sdk'
 import { useRef, useState } from 'react'
-import { client, openVault, phase } from '../app/session'
+import { client, openVault } from '../app/session'
 import { Loader } from '../components/loader'
 import { Logo } from '../components/logo'
 import { PIN_LENGTH, PinPad } from '../components/pin-pad'
@@ -72,11 +72,10 @@ export function ChoosePin({ onDone, ...position }: Position & { onDone: () => vo
 
 interface PasskeyStepProps extends Position {
   offer: EnrollmentOffer
-  revokeOthers: boolean
   onRestart: (message: string) => void
 }
 
-export function PasskeyStep({ offer, revokeOthers, onRestart, ...position }: PasskeyStepProps) {
+export function PasskeyStep({ offer, onRestart, ...position }: PasskeyStepProps) {
   const [stage, setStage] = useState<'create' | 'confirm' | 'send'>('create')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
@@ -98,9 +97,7 @@ export function PasskeyStep({ offer, revokeOthers, onRestart, ...position }: Pas
       }
       const retry = stage === 'send' || !created
       setStage('send')
-      openVault(
-        await (retry ? client.retryEnrollment() : client.finishEnrollment(created, revokeOthers)),
-      )
+      openVault(await (retry ? client.retryEnrollment() : client.finishEnrollment(created)))
     } catch (error) {
       fail(error)
     }
@@ -116,11 +113,6 @@ export function PasskeyStep({ offer, revokeOthers, onRestart, ...position }: Pas
       passkey.current = undefined
       setStage('create')
       return setFailure(messageFor(error))
-    }
-    if (code === 'ceremony_expired' && stage === 'send') {
-      // An earlier attempt may have reached the server. Unlocking will tell.
-      client.lock('manual')
-      return phase.set({ name: 'locked' })
     }
     onRestart(messageFor(error))
   }
@@ -158,8 +150,3 @@ export function PasskeyStep({ offer, revokeOthers, onRestart, ...position }: Pas
     </Step>
   )
 }
-
-/** The phrase was mistyped, the code was wrong, and so on. */
-export const isInputProblem = (error: unknown): boolean =>
-  error instanceof ObscuraError &&
-  ['setup_code_rejected', 'invalid_recovery_phrase', 'recovery_rejected'].includes(error.code)

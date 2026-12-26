@@ -6,6 +6,7 @@ import { join, relative, sep } from 'node:path'
 import { build } from 'esbuild'
 import type { Plugin, ResolvedConfig } from 'vite'
 import phones from '../launch-images.json' with { type: 'json' }
+import { allowStorage, placeFromEnvironment } from './storage.ts'
 
 /** Not needed to start the app, so not downloaded in advance. */
 const NOT_IN_SHELL = [/^\/synthetic\//, /^\/brand\/launch-/, /^\/_headers$/, /^\/robots\.txt$/]
@@ -52,7 +53,13 @@ export function finish(): Plugin {
         .sort(([a = ''], [b = '']) => a.localeCompare(b))
       // The headers count as well: installed apps keep the page together with the
       // policy it was served with, and must fetch both again when that changes.
-      const headers = readFileSync(join(dist, '_headers'), 'utf8')
+      const place = placeFromEnvironment(process.env)
+      let headers = readFileSync(join(dist, '_headers'), 'utf8')
+      if (place) {
+        headers = allowStorage(headers, place)
+        writeFileSync(join(dist, '_headers'), headers)
+        writeFileSync(join(dist, 'storage.json'), `${JSON.stringify(place)}\n`)
+      }
       const version = createHash('sha256')
         .update(JSON.stringify([shell, headers]))
         .digest('hex')

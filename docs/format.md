@@ -33,9 +33,10 @@ never reused.
 | 6    | Wrapped vault key, device   | `obscura/v1/device/wrap`     | vault ‖ enrollment                                                                      |
 | 7    | Wrapped vault key, recovery | `obscura/v1/recovery/wrap`   | vault ‖ recovery id                                                                     |
 | 8    | Memory of a device          | `obscura/v1/vault/memory`    | vault                                                                                   |
+| 9    | Storage key of a device     | `obscura/v1/vault/storage`   | vault ‖ enrollment                                                                      |
 
 HKDF-SHA-256 takes the parent key as input, the label as `info`, and as salt: file ‖ version for
-kinds 1 to 3, the vault id for 4, 5 and 8, the enrollment salt for 6, nothing for 7.
+kinds 1 to 3, the vault id for 4, 5, 8 and 9, the enrollment salt for 6, nothing for 7.
 
 ## Nonces
 
@@ -44,7 +45,7 @@ Kinds 1 to 3 use the first 12 bytes of
 `HMAC-SHA-256(nonce key, "obscura/v1/nonce" ‖ prefix ‖ file ‖ version ‖ index u32 ‖ SHA-256(plaintext))`
 
 where `plaintext` is exactly what AES-GCM receives, padding included, and `index` is 0 for manifest
-and thumbnail. Kinds 4 to 8 use random nonces.
+and thumbnail. Kinds 4 to 9 use random nonces.
 
 ## Chunks
 
@@ -72,10 +73,20 @@ and for files also
 `file ‖ version u32 ‖ original length u64 ‖ chunk size u32 ‖ media type ‖ width u32 ‖ height u32 ‖ duration u32 (ms) ‖ flags u8 (1: has thumbnail) ‖ wrapped file key`.
 Names (at most 255 bytes of UTF-8), media types and the wrapped key carry a u16 length.
 
-Revision 0 is an import in progress, revision 1 a published file. A reader must refuse a record that
-is listed as published with revision 0. Revision 2 is a proof of deletion: an empty plaintext, sealed
-like any record. It replaces the record on the server, and with it the only copy of the wrapped file
-key.
+The revision says what a record states. Each is a separate object, and none is ever changed.
+
+| Revision | Content | Meaning |
+| --- | --- | --- |
+| 0 | Record | Draft: an import in progress |
+| 1 | Record | Published |
+| 2 | Empty plaintext | Proof of deletion |
+| 3 | Empty plaintext | Proof that an unfinished import was given up |
+
+Because the revision is authenticated, a draft cannot be passed off as published. To judge an item, a
+reader takes only revisions that open correctly and ignores the others: with 2 it is deleted, else with 1
+it exists, else with 3 it was given up, else with 0 it is unfinished. A writer sends 1 only after all parts
+are stored, and removes parts only after it has opened a 2, or a 3 while there is no 1. A 3 is never taken
+back, and whoever publishes looks for one afterwards.
 
 ## Memory of a device
 
@@ -90,9 +101,15 @@ chunk is authenticated.** A full export also compares the SHA-256 of the origina
 
 ## Storage names
 
-`vaultId/folder/00000` and so on for chunks, `…/manifest` and `…/thumbnail`. Both ids are random and in
-base64url. The server draws a new folder for every upload, so cleaning up after an earlier attempt
-cannot touch a later one. Only kinds 1 to 3 ever go to the bucket.
+| Name | Content |
+| --- | --- |
+| `vault` | vault id ‖ recovery id ‖ wrapped vault key (kind 7). Written once, never replaced |
+| `VAULT/records/RECORD.REVISION` | Record (kind 4) |
+| `VAULT/files/RECORD/00000` and so on | Chunks (kind 1) |
+| `VAULT/files/RECORD/manifest`, `…/thumbnail` | Kinds 2 and 3 |
+| `check/…` | 16 zero bytes, removed at once: tests a new storage key |
+
+Ids are random and in base64url without padding. Kinds 6, 8 and 9 stay on the device.
 
 ## Why not an existing format
 

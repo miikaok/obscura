@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Nothing but files. There is no code here that could see or keep anything.
+  "name": "obscura",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Preview URLs would be extra origins, each serving a copy of the app.
+  "preview_urls": false,
+  // Request logs would record who opened the app and when.
+  "observability": { "enabled": false },
+  "assets": { "directory": "apps/web/dist" }
+}

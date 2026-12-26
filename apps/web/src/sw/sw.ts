@@ -59,7 +59,7 @@ self.addEventListener('fetch', (event) => {
   } else if (shell.has(url.pathname)) {
     event.respondWith(fromShell(request, url.pathname))
   }
-  // Everything else, the API above all, goes to the network untouched.
+  // Everything else, the storage above all, goes to the network untouched.
 })
 
 async function fromShell(request: Request, path: string): Promise<Response> {

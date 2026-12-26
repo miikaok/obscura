@@ -5,11 +5,10 @@
 | Suite | Tests | Covers |
 | --- | --- | --- |
 | `test:core` | 20 | Format, limits, hostile input, Argon2id against the reference, vectors by RustCrypto |
-| `test:sdk` | 54 | Round trips, encrypting first, interruptions, tampering, rollback by the server, every unlock factor, recovery, ranges, bounded memory. Real API with local D1 and R2 |
-| `test:api` | 63 | Sessions, PIN limits, ownership, races, storage cap, cleanup. Everything about storage runs twice, on R2 and on a simulated S3 provider that checks signatures |
+| `test:sdk` | 91 | Round trips, encrypting first, interruptions, races between devices and windows, a dishonest storage, every unlock factor, the PIN limit, recovery, ranges, bounded memory. The storage is a simulated S3 provider that checks signatures |
 | `test:e2e` | 31 in each engine, 9 on a small screen | Whole app: locking, restored pages, crash and network loss, viewer, accessibility, search for plaintext |
 | `large` (`OBSCURA_LARGE=1`) | 1 | A 1 GB film: bounded memory, exact saved copy |
-| `live` (`OBSCURA_LIVE=1`) | 1 | The round trip against the real deployment |
+| `live` (`OBSCURA_LIVE=1`) | 1 | The round trip with a real bucket, which has to be empty |
 
 Browser tests run in Chromium and in Playwright's WebKit for Linux. WebKit is the engine of Safari,
 **but this build is not iOS Safari**: media, memory limits, passkeys, the photo picker and app
@@ -18,10 +17,13 @@ switching differ. In WebKit a software passkey stands in for iCloud Keychain.
 `scripts/e2e-webkit.sh` runs WebKit in Docker. Pictures of every screen are in
 [`docs/screens`](screens), recordings in [`docs/recordings`](recordings). All media is synthetic.
 
-The whole app also ran in Chromium against two real S3 servers over HTTPS, MinIO and SeaweedFS, without
-R2: 10 of 10 tests on each. All 54 objects they held were sealed, and none looked like anything but
-random bytes. To see whether the tests notice mistakes, we broke the new code in 24 ways. They caught
-all but one, which only a browser can show and now has a browser test.
+The `live` test also passed in both engines against two real S3 servers on this computer, MinIO and
+SeaweedFS. To see whether the tests notice mistakes, we broke the code for storage, races and the PIN limit in
+24 ways. The tests caught 22. One of the others was code that was not needed and is gone, the other a
+second safeguard for a case that is already handled.
+
+To run it with a bucket of your own: `node scripts/dev.mjs --bucket http://localhost:9000/my-bucket`, then
+the command at the top of [`live.spec.ts`](../tests/e2e/live.spec.ts).
 
 ## Round trip
 
@@ -30,12 +32,14 @@ export both, compare SHA-256. All steps passed in these runs.
 
 | | 1 GB, local, Chromium | 1 GB, local, WebKit |
 | --- | --- | --- |
-| Encrypting onto the device | 244 MB/s | 167 MB/s |
-| Chunks not sent again | 84 of 240 | 87 of 240 |
-| First frame | 129 ms | 133 ms |
-| Median seek | 116 ms | 109 ms |
+| Encrypting onto the device | 161 MB/s | 93 MB/s |
+| Chunks not sent again | 84 of 240 | 84 of 240 |
+| First frame | 113 ms | 151 ms |
+| Median seek | 100 ms | 117 ms |
 | Decrypted data held at most | 29.4 MB | 29.4 MB |
-| Longest UI stall | 17 ms | 58 ms |
+| Longest UI stall | 17 ms | 74 ms |
+
+Both ran at the same time as other tests. Alone, encrypting reached 244 and 167 MB/s.
 
 WebKit for Linux cannot open a 1 GB file from the picker in a `<video>`, so that film got no thumbnail.
 It was stored, played and exported correctly.
@@ -93,7 +97,9 @@ the recovery phrase.
 
 - [ ] Save a film above 300 MB, which is streamed. It plays from Files.
 - [ ] A long film for 10 minutes. The app does not reload.
-- [ ] Recover on a second device and remove the first one.
+- [ ] Recover on a second device, then delete the storage key of the first one at the provider. The
+      first one can no longer load or store anything.
+- [ ] Ten wrong PINs. The app forgets the vault, and the words bring it back.
 
 ## Release checklist
 
@@ -102,11 +108,11 @@ the recovery phrase.
 | Works in Safari and as an installed app on an iPhone | **Open** |
 | Device models, iOS versions and results recorded | **Open** |
 | Identical exports after interruptions and recovery | Passes in desktop engines |
-| Damaged chunks and unauthorized access refused | Passes |
+| Damaged chunks refused, no access without the storage key | Passes |
 | No plaintext in network, storage, logs, restored screens | Passes. Freed browser memory is an exception, see [limits](threat-model.md#limits-of-a-web-app) |
 | Bounded memory for large films, benchmarks | Passes on desktop. iPhone figures **open** |
 | Screens reviewed on large and small sizes | Done in WebKit for Linux |
-| Deployment, free tier and recovery documented | Done. Rate limit for the address **open** |
+| Deployment, free tier and recovery documented | Done |
 | Independent review of keys, format and client delivery | AI reviews done. Professional review **open** |
 | Format version 1 frozen | **Open**, after the two points above |
 

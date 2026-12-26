@@ -85,7 +85,8 @@ fn build() -> Value {
     let aad = record_aad(&vault_id, &record_id, 1);
     record_object.extend(gcm_seal(&record_key, &record_nonce, &aad, &record_plain));
 
-    // A deleted item: nothing, sealed as the revision after the last one.
+    // A deleted item: nothing, sealed as the revision after the last one. An
+    // import that was given up is the same with revision 3.
     let mut deleted = Envelope::new(Kind::Record, wrap_nonce).header().to_vec();
     let aad = record_aad(&vault_id, &record_id, 2);
     deleted.extend(gcm_seal(&record_key, &wrap_nonce, &aad, &[]));
@@ -95,17 +96,21 @@ fn build() -> Value {
     let mut memory = Envelope::new(Kind::DeviceMemory, wrap_nonce).header().to_vec();
     memory.extend(gcm_seal(&memory_key, &wrap_nonce, &device_memory_aad(&vault_id), b"{}"));
 
-    // Unlock: PIN, browser-held device key, passkey PRF output and server share.
-    let (salt, device_key) = ([0xc1; 32], [0xc2; 32]);
-    let (prf_output, server_share) = ([0xc3; 32], [0xc4; 32]);
+    // The storage credentials of one device. Their encoding is private to the client.
+    let access_key = derive(&vault_key, &vault_id, KeyLabel::VaultStorage);
+    let mut access = Envelope::new(Kind::StorageAccess, wrap_nonce).header().to_vec();
+    let aad = storage_access_aad(&vault_id, &enrollment_id);
+    access.extend(gcm_seal(&access_key, &wrap_nonce, &aad, b"{}"));
+
+    // Unlock: PIN, browser-held device key and passkey PRF output.
+    let (salt, device_key, prf_output) = ([0xc1; 32], [0xc2; 32], [0xc3; 32]);
     let params = KdfParams { memory_kib: 19 * 1024, passes: 2, lanes: 1 };
     let pin_key = derive_pin_key(b"493817", &salt, params).unwrap();
     let mut binding = KeyLabel::PinBinding.as_str().as_bytes().to_vec();
     binding.extend_from_slice(&enrollment_id);
     binding.extend_from_slice(pin_key.as_slice());
     let bound_pin = hmac256(&device_key, &binding);
-    let pin_proof = derive(&[bound_pin, prf_output].concat(), &salt, KeyLabel::PinProof);
-    let device_ikm = [bound_pin, prf_output, server_share].concat();
+    let device_ikm = [bound_pin, prf_output].concat();
     let device_wrap_key = derive(&device_ikm, &salt, KeyLabel::DeviceWrap);
     let device_aad = vault_key_aad(Kind::WrappedVaultKeyDevice, &vault_id, &enrollment_id).unwrap();
     let mut wrapped_device =
@@ -115,7 +120,6 @@ fn build() -> Value {
     // Recovery.
     let recovery_secret = [0xd1; 32];
     let recovery_id = &derive(&recovery_secret, &[], KeyLabel::RecoveryId)[..16];
-    let recovery_proof = derive(&recovery_secret, &[], KeyLabel::RecoveryProof);
     let recovery_wrap_key = derive(&recovery_secret, &[], KeyLabel::RecoveryWrap);
     let recovery_aad = vault_key_aad(
         Kind::WrappedVaultKeyRecovery,
@@ -154,7 +158,7 @@ fn build() -> Value {
         "vault": {
             "vault_id": hex(&vault_id), "vault_key": hex(&vault_key),
             "record_key": hex(&record_key), "file_wrap_key": hex(&wrap_key),
-            "memory_key": hex(&memory_key),
+            "memory_key": hex(&memory_key), "storage_key": hex(&access_key),
         },
         "file": {
             "file_id": hex(&file_id), "version": 1, "file_key": hex(&file_key),
@@ -175,17 +179,17 @@ fn build() -> Value {
             "deleted_revision": 2, "sealed_deletion": hex(&deleted),
         },
         "memory": { "nonce": hex(&wrap_nonce), "plaintext": hex(b"{}"), "sealed": hex(&memory) },
+        "storage_access": { "nonce": hex(&wrap_nonce), "plaintext": hex(b"{}"), "sealed": hex(&access) },
         "unlock": {
             "enrollment_id": hex(&enrollment_id), "pin": "493817", "salt": hex(&salt),
             "argon2id": { "memory_kib": params.memory_kib, "passes": params.passes, "lanes": params.lanes },
             "pin_key": hex(pin_key.as_slice()), "device_key": hex(&device_key),
-            "bound_pin": hex(&bound_pin), "pin_proof": hex(&pin_proof),
-            "prf_output": hex(&prf_output), "server_share": hex(&server_share),
+            "bound_pin": hex(&bound_pin), "prf_output": hex(&prf_output),
             "wrap_key": hex(&device_wrap_key), "nonce": hex(&wrap_nonce),
             "wrapped_vault_key": hex(&wrapped_device),
         },
         "recovery": {
-            "secret": hex(&recovery_secret), "id": hex(recovery_id), "proof": hex(&recovery_proof),
+            "secret": hex(&recovery_secret), "id": hex(recovery_id),
             "wrap_key": hex(&recovery_wrap_key), "nonce": hex(&wrap_nonce),
             "wrapped_vault_key": hex(&wrapped_recovery),
         },

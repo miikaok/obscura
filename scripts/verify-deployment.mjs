@@ -1,6 +1,8 @@
 // Compares a deployment with the local build, byte for byte, and checks that
-// the API refuses strangers. Anyone can run it from a clean checkout, as long
-// as they use the tool versions pinned there.
+// nothing else is served. Anyone can run it from a clean checkout, as long as
+// they use the tool versions pinned there and build for the same storage, whose
+// address, region and limit the deployment shows at /storage.json:
+//   STORAGE_URL=... STORAGE_REGION=... STORAGE_CAP_BYTES=... npm run build
 //   node scripts/verify-deployment.mjs https://obscura.example.workers.dev
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -59,23 +61,15 @@ for (const line of expected) {
 }
 check(!headers.has('set-cookie'), 'the page sets a cookie')
 
-const id = 'A'.repeat(22)
-const refused = [
+// No code answers here, whatever is asked.
+for (const [method, path] of [
   ['GET', '/api/vault'],
-  ['DELETE', '/api/session'],
-  ['GET', '/api/records'],
-  ['GET', '/api/uploads'],
-  ['POST', '/api/uploads'],
-  ['GET', `/api/uploads/${id}/parts`],
-  ['PUT', `/api/uploads/${id}/parts/0`],
-  ['POST', `/api/uploads/${id}/publish`],
-  ['GET', `/api/files/${id}/parts/0`],
-  ['POST', `/api/files/${id}/delete`],
-]
-for (const [method, path] of refused) {
+  ['POST', '/api/unlock'],
+  ['GET', '/_headers'],
+  ['GET', '/.storage.env'],
+]) {
   const response = await load(path, { method, headers: { origin } })
-  check([401, 403].includes(response.status), `${method} ${path}: status ${response.status}`)
-  check(response.headers.get('cache-control')?.includes('no-store'), `${path}: may be cached`)
+  check([404, 405].includes(response.status), `${method} ${path}: status ${response.status}`)
 }
 for (const path of files.filter((file) => file.endsWith('.js')).map(pathOf)) {
   const response = await load(`${path}.map`)

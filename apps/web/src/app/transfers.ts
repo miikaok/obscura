@@ -12,7 +12,7 @@ export interface Transfer {
   key: string
   name: string
   step: Step
-  /** `paused`: goes on by itself, as soon as the server can be reached. */
+  /** `paused`: goes on by itself, as soon as the storage can be reached. */
   state: 'waiting' | 'running' | 'paused' | 'failed'
   bytes: number
   sealedBytes: number
@@ -202,7 +202,7 @@ export class TransferQueue {
     }
   }
 
-  /** Returns false when the server is out of reach and trying more is no use. */
+  /** Returns false when the storage is out of reach and trying more is no use. */
   async #attempt({ key, fileId }: Transfer, step: Step): Promise<boolean> {
     const abort = new AbortController()
     this.#running.set(step, { key, abort })

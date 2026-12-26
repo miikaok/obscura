@@ -4,6 +4,7 @@
 import {
   chooseFiles,
   createVault,
+  enterStorageKey,
   expect,
   filmFile,
   openApp,
@@ -71,6 +72,7 @@ test('labels cannot be selected, a field can', async ({ page }) => {
   expect(await selected()).toBe('Obscura')
   await page.reload()
   await page.getByRole('button', { name: 'I have a recovery phrase' }).click()
+  await enterStorageKey(page)
   const field = page.getByLabel(/All 24 words/)
   await field.fill('abandon')
   await field.dblclick({ position: { x: 40, y: 30 } })

@@ -5,6 +5,7 @@ import {
   expect,
   fixture,
   PIN,
+  STORAGE_KEY,
   settled,
   test,
   tiles,
@@ -14,7 +15,8 @@ import {
 test('nothing readable is sent or stored', async ({ page, context, network }) => {
   const elsewhere: string[] = []
   context.on('request', (request) => {
-    if (!/^(blob:|data:)/.test(request.url()) && !request.url().startsWith(network.url)) {
+    const known = [network.url, network.storage.url].some((url) => request.url().startsWith(url))
+    if (!/^(blob:|data:)/.test(request.url()) && !known) {
       elsewhere.push(request.url())
     }
   })
@@ -27,6 +29,7 @@ test('nothing readable is sent or stored', async ({ page, context, network }) =>
 
   const words = phrase.split(' ')
   const secrets = ['sea.jpg', 'image/jpeg', PIN, words.slice(0, 3).join(' '), 'JFIF', 'Exif']
+  secrets.push(STORAGE_KEY.secret)
   expect(elsewhere, 'third parties').toEqual([])
   for (const { method, path, headers, body } of network.exchanges) {
     const sent = [path, JSON.stringify(headers), body.toString('latin1')].join('\n')
@@ -38,12 +41,16 @@ test('nothing readable is sent or stored', async ({ page, context, network }) =>
           : sent.includes(secret)
       expect(found, `${secret} in ${method} ${path}`).toBe(false)
     }
-    expect(path).not.toMatch(/[?&](?!after=)/)
+    // Only listings have a query, and nothing in it but names of objects.
+    expect(path).not.toMatch(/[?&](?!(list-type|prefix|continuation-token)=)/)
+    expect(headers.cookie, path).toBeUndefined()
   }
-  const api = network.exchanges.filter(({ path }) => path.startsWith('/api/'))
-  expect(api.length).toBeGreaterThan(8)
-  for (const { path, responseHeaders } of api) {
-    expect(responseHeaders?.['cache-control'], path).toBe('no-store')
+  const storage = network.exchanges.filter(({ to }) => to === 'storage')
+  expect(storage.length).toBeGreaterThan(8)
+  // Kept out of the browser's cache, whatever the provider answers.
+  for (const { path, headers } of storage) {
+    expect(headers['cache-control'], path).toBe('no-cache')
+    expect(headers.referer, path).toBeUndefined()
   }
 
   const stored = await page.evaluate(async () => {
@@ -90,7 +97,7 @@ test('nothing readable is sent or stored', async ({ page, context, network }) =>
     history: '{"depth":0}',
   })
   expect(new URL(stored.address).pathname).toBe('/')
-  expect(stored.cached.filter((path) => /^\/(api|_media|synthetic)/.test(path))).toEqual([])
+  expect(stored.cached.filter((path) => /^\/(_media|synthetic|storage)/.test(path))).toEqual([])
   expect(stored.cached).toContain('/')
 })
 
@@ -106,7 +113,7 @@ test('the locked app opens without a network', async ({ page, network }) => {
   await unlock(page)
 })
 
-test('chunks are refused without a session, and media links die with the lock', async ({
+test('the storage refuses strangers, and media links die with the lock', async ({
   page,
   request,
   network,
@@ -119,10 +126,18 @@ test('chunks are refused without a session, and media links die with the lock', 
   await page.getByRole('button', { name: 'Save original' }).click()
   await expect(page.getByText('Identical to the file you imported.')).toBeVisible()
   const paths = network.exchanges
-    .filter(({ method, path }) => method === 'GET' && /^\/api\/files\/.+\/parts\//.test(path))
+    .filter(({ method, path }) => method === 'GET' && path.includes('/files/'))
     .map(({ path }) => path)
   expect(paths.length).toBeGreaterThan(1)
-  for (const path of paths) expect((await request.get(path)).status(), path).toBe(401)
+  for (const path of [...paths, '/vault', '?list-type=2']) {
+    expect((await request.get(network.storage.url + path)).status(), path).toBe(403)
+  }
+  // Another website may not use the storage from a visitor's browser either.
+  const preflight = await request.fetch(`${network.storage.url}/vault`, {
+    method: 'OPTIONS',
+    headers: { origin: 'https://elsewhere.example', 'access-control-request-method': 'GET' },
+  })
+  expect(preflight.status()).toBe(403)
   const stale = await page.evaluate(() =>
     fetch(`/_media/${'A'.repeat(22)}`).then((response) => response.status),
   )

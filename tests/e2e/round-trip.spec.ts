@@ -2,17 +2,20 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
+import type { Exchange } from '../support/network'
 import {
   addPasskey,
   chooseFiles,
   choosePin,
   createVault,
   enterPin,
+  enterStorageKey,
   expect,
   fixture,
   holdEncryption,
   installPasskeys,
   openApp,
+  STORAGE_KEY,
   settled,
   test,
   tiles,
@@ -32,6 +35,8 @@ const clip = (() => {
   }
   return { name: 'IMG_4821.MOV', mimeType: 'video/quicktime', buffer }
 })()
+
+const isDownload = ({ method, path }: Exchange) => method === 'GET' && path.includes('/files/')
 
 async function openTransfers(page: Page) {
   await page
@@ -84,11 +89,11 @@ test('an item is ready before its upload, which survives a crash without the ori
   network.holdAfter(4)
   await chooseFiles(page, clip)
   await expect.poll(() => network.chunkUploads.length).toBeGreaterThan(4)
-  // Read from the encrypted copy on this device: the server has nothing to give.
+  // Read from the encrypted copy on this device: the storage has nothing to give.
   await expect(page.getByRole('button', { name: /not uploaded yet$/ })).toHaveCount(1)
   await tiles(page).click()
   expect(await exportedDigest(page)).toBe(sha256(clip.buffer))
-  expect(network.exchanges.filter(({ path }) => /^\/api\/files/.test(path))).toEqual([])
+  expect(network.exchanges.filter(isDownload)).toEqual([])
 
   // A reload ends the page and its worker without any chance to clean up.
   await page.reload()
@@ -101,7 +106,7 @@ test('an item is ready before its upload, which survives a crash without the ori
   expect(network.chunkUploads.length - before).toBe(3)
   await tiles(page).click()
   expect(await exportedDigest(page)).toBe(sha256(clip.buffer))
-  expect(network.exchanges.some(({ path }) => /^\/api\/files/.test(path))).toBe(true)
+  expect(network.exchanges.some(isDownload)).toBe(true)
   // Nothing stays behind, not even an empty database.
   await expect
     .poll(() => page.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name)))
@@ -133,19 +138,18 @@ test('files that were not encrypted before a crash are named and can be chosen a
   expect(await exportedDigest(page)).toBe(sha256(readFileSync(fixture('sea'))))
 })
 
-test('the server cannot hide a file, or bring one back, without being noticed', async ({
+test('the storage cannot hide a file, or bring one back, without being noticed', async ({
   page,
   network,
 }) => {
-  type Records = { records: { id: string }[]; next: number | null }
   await createVault(page)
   await chooseFiles(page, [fixture('sea'), fixture('dunes')])
   await expect(tiles(page)).toHaveCount(2)
   await settled(page)
-  let old = ''
-  network.rewrite = ({ path }, body) => {
-    if (path.startsWith('/api/records')) old = body
-    return body
+  const old = new Map(network.objects)
+  const restore = () => {
+    network.objects.clear()
+    for (const [key, object] of old) network.objects.set(key, object)
   }
   const relock = async () => {
     await page.getByRole('button', { name: 'Lock now' }).click()
@@ -153,20 +157,17 @@ test('the server cannot hide a file, or bring one back, without being noticed', 
   }
   await relock()
 
-  network.rewrite = ({ path }, body) => {
-    if (!path.startsWith('/api/records')) return body
-    const answer = JSON.parse(body) as Records
-    return JSON.stringify({ ...answer, records: answer.records.slice(1) })
-  }
+  const record = [...old.keys()].find((key) => key.endsWith('.1'))
+  network.objects.delete(record as string)
   await relock()
   await expect(tiles(page)).toHaveCount(1)
   await page.getByRole('button', { name: /^One item you did not delete is missing/ }).click()
-  const dialog = page.getByRole('dialog', { name: 'Changed on the server' })
+  const dialog = page.getByRole('dialog', { name: 'Changed in the storage' })
   await expect(dialog.getByRole('listitem')).toHaveCount(1)
-  // It was a passing fault, and the server is honest again.
-  network.rewrite = undefined
+  // It was a passing fault, and the storage is honest again.
+  restore()
   await dialog.getByRole('button', { name: 'Check again' }).click()
-  await expect(dialog.getByText('The server and this device agree.')).toBeVisible()
+  await expect(dialog.getByText('The storage and this device agree.')).toBeVisible()
   await page.goBack()
   await expect(tiles(page)).toHaveCount(2)
 
@@ -174,15 +175,17 @@ test('the server cannot hide a file, or bring one back, without being noticed', 
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).last().click()
   await expect(tiles(page)).toHaveCount(1)
-  // A backup from before the deletion.
-  network.rewrite = ({ path }, body) => (path.startsWith('/api/records') ? old : body)
+  // A backup from before the deletion, once the app has cleared the item away.
+  const listed = () => [...network.objects.keys()].filter((key) => /\.[01]$/.test(key)).length
+  await expect.poll(listed).toBe(1)
+  restore()
   await relock()
   await expect(tiles(page)).toHaveCount(1)
   await page.getByRole('button', { name: /A deleted item is back/ }).click()
-  await dialog.getByRole('button', { name: 'Accept what the server has' }).click()
+  await dialog.getByRole('button', { name: 'Accept what the storage has' }).click()
   await expect(tiles(page)).toHaveCount(2)
   await relock()
-  await expect(page.getByText(/back on the server/)).toHaveCount(0)
+  await expect(page.getByText(/back in the storage/)).toHaveCount(0)
 })
 
 test('a part of the app that does not load gets a second try', async ({
@@ -216,7 +219,7 @@ test('an upload waits out a lost connection', async ({ page, network }) => {
   expect(await exportedDigest(page)).toBe(sha256(clip.buffer))
 })
 
-test('the recovery phrase opens the vault on another device and evicts the first', async ({
+test('the recovery phrase opens the vault elsewhere, and a deleted key shuts a device out', async ({
   page,
   context,
   browserName,
@@ -228,6 +231,11 @@ test('the recovery phrase opens the vault on another device and evicts the first
   await settled(page)
   await page.getByRole('button', { name: 'Lock now' }).click()
 
+  // The owner makes a key for the new device and deletes the one that got lost.
+  const key = { id: 'SECONDKEY', secret: 'second/secret' }
+  network.storage.keys.set(key.id, key.secret)
+  network.storage.keys.delete(STORAGE_KEY.id)
+
   // The same browser without its stored enrollment is a new device.
   const other = await context.browser()?.newContext({
     viewport: page.viewportSize(),
@@ -238,9 +246,15 @@ test('the recovery phrase opens the vault on another device and evicts the first
   await installPasskeys(second, other, browserName)
   await openApp(second)
   await second.getByRole('button', { name: 'I have a recovery phrase' }).click()
-  await second.getByLabel(/All 24 words/).fill(phrase.toUpperCase())
-  await second.getByRole('button', { name: 'Continue' }).click()
-  await second.getByRole('button', { name: 'Remove all other devices' }).click()
+  const submit = async (words: string) => {
+    await second.getByLabel(/All 24 words/).fill(words)
+    await second.getByRole('button', { name: 'Continue' }).click()
+  }
+  await enterStorageKey(second)
+  await submit(phrase)
+  await expect(second.getByText(/^The storage did not accept this key/)).toBeVisible()
+  await enterStorageKey(second, key)
+  await submit(phrase.toUpperCase())
   await choosePin(second, '805213')
   await addPasskey(second)
   await waitForLibrary(second)
@@ -248,6 +262,19 @@ test('the recovery phrase opens the vault on another device and evicts the first
   expect(await exportedDigest(second)).toBe(sha256(readFileSync(fixture('sea'))))
   await other.close()
 
-  await page.reload()
-  await expect(page.getByRole('heading', { name: 'This device lost access' })).toBeVisible()
+  // The first device still opens with its PIN, and finds nothing it may read.
+  await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible()
+  await enterPin(page)
+  await expect(page.getByText(/^The storage did not accept this key/)).toBeVisible()
+  await page.getByRole('button', { name: 'Enter a new storage key' }).click()
+  await page.getByLabel('Access key ID').fill(key.id)
+  await page.getByLabel('Secret access key').fill('mistyped')
+  await page.getByRole('button', { name: 'Use this key' }).click()
+  await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible()
+  await page.getByLabel('Secret access key').fill(key.secret)
+  await page.getByRole('button', { name: 'Use this key' }).click()
+  await expect(tiles(page)).toHaveCount(1)
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  await unlock(page)
+  await expect(tiles(page)).toHaveCount(1)
 })

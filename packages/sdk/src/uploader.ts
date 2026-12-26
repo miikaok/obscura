@@ -1,9 +1,8 @@
-// Sends an encrypted import to the server. It works from the outbox alone and
+// Sends an encrypted import to the storage. It works from the outbox alone and
 // has no access to any key: whatever happens in here, only ciphertext leaves.
-import type { ApiClient } from './api'
-import { fromBase64Url, toBase64Url } from './bytes'
+import { fromBase64Url, sha256, toBase64Url } from './bytes'
 import { ObscuraError } from './errors'
-import { sha256 } from './keys'
+import { Revision, type VaultFolder } from './layout'
 import type { Outbox, OutboxEntry, SealedPart } from './outbox'
 
 const IN_FLIGHT = 4
@@ -12,27 +11,43 @@ export interface UploadProgress {
   doneBytes: number
   totalBytes: number
   uploadedChunks: number
-  /** Chunks the server already had. */
+  /** Chunks the storage already had. */
   skippedChunks: number
 }
 
+/** What the owner's devices have said about an item, as far as it is proven. */
+export type Verdict = 'unknown' | 'stored' | 'deleted' | 'cancelled'
+
+export interface UploadContext {
+  folder: VaultFolder
+  outbox: Outbox
+  /** Asks the storage, and checks the answer with the keys that are missing here. */
+  verdict(signal: AbortSignal): Promise<Verdict>
+  onProgress(progress: UploadProgress): void
+  hold(bytes: number): void
+  signal: AbortSignal
+}
+
+/**
+ * Publishes the item once every part is confirmed. Another device may give up
+ * the import at the same time. Both sides first write what they do and then
+ * look at what the other one wrote, so at least one of them notices.
+ */
 export async function upload(
-  api: ApiClient,
-  outbox: Outbox,
+  { folder, outbox, verdict, onProgress, hold, signal }: UploadContext,
   entry: OutboxEntry,
-  onProgress: (progress: UploadProgress) => void,
-  hold: (bytes: number) => void,
-  signal: AbortSignal,
-): Promise<void> {
-  const { fileId, recordId, chunkCount, partBytes, sealed } = entry
+): Promise<Exclude<Verdict, 'unknown'>> {
+  const { fileId, recordId, sealed } = entry
   if (!sealed) throw new ObscuraError('unexpected')
-  if (!entry.announced) {
+  if (entry.announced) {
+    const earlier = await verdict(signal)
+    if (earlier !== 'unknown') return earlier
+  } else {
     entry.announced = true
     await outbox.update(entry)
   }
-  const request = { id: fileId, recordId, chunkCount, partBytes, record: entry.draft }
-  await api.createUpload(request, signal)
-  const confirmed = await api.confirmedParts(fileId, signal)
+  await folder.putRecord(recordId, Revision.Draft, entry.draft, signal)
+  const there = await folder.parts(recordId, signal)
 
   const progress: UploadProgress = {
     doneBytes: 0,
@@ -57,7 +72,7 @@ export async function upload(
       if (!bytes || toBase64Url(await sha256(bytes)) !== part.checksum) {
         throw new ObscuraError('local_copy_damaged')
       }
-      await api.putPart(fileId, part.name, bytes, fromBase64Url(part.checksum), active)
+      await folder.putPart(recordId, part.name, bytes, fromBase64Url(part.checksum), active)
       advance(part, 'uploadedChunks')
     } finally {
       hold(-part.size)
@@ -67,9 +82,8 @@ export async function upload(
   const sending = new Set<Promise<void>>()
   try {
     for (const part of sealed.parts) {
-      const existing = confirmed.get(String(part.name))
-      if (existing !== undefined) {
-        if (existing !== part.checksum) throw new ObscuraError('integrity')
+      // The storage only accepted it because its digest was right.
+      if (there.get(part.name) === part.size) {
         advance(part, 'skippedChunks')
         continue
       }
@@ -91,5 +105,17 @@ export async function upload(
     await Promise.allSettled(sending)
     throw error
   }
-  await api.publish(fileId, sealed.record, signal)
+
+  const confirmed = await folder.parts(recordId, signal)
+  if (sealed.parts.some(({ name, size }) => confirmed.get(name) !== size)) {
+    const reason = await verdict(signal)
+    if (reason !== 'unknown') return reason
+    throw new ObscuraError('incomplete')
+  }
+  await folder.putRecord(recordId, Revision.Published, sealed.record, signal)
+  const outcome = await verdict(signal)
+  // It has to show the record that was just written.
+  if (outcome === 'unknown') throw new ObscuraError('integrity')
+  if (outcome === 'stored') await folder.removeRecord(recordId, Revision.Draft).catch(() => {})
+  return outcome
 }

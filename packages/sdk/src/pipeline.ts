@@ -1,9 +1,9 @@
 // Chunk pipeline shared by the app and the benchmark. No network, no state:
 // memory is bounded by one chunk per step, whatever the size of the file.
-import { type Bytes, wipe } from './bytes'
+import { type Bytes, sha256, wipe } from './bytes'
 import { type FileContext, type ImporterLike, Kind, type Manifest, type VerifierLike } from './core'
 import { asObscuraError, ObscuraError } from './errors'
-import { type FileKeys, openFileObject, sealFileObject, sha256 } from './keys'
+import { type FileKeys, openFileObject, sealFileObject } from './keys'
 
 const CODEC_RAW = 0
 const CODEC_DEFLATE = 1

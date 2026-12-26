@@ -8,8 +8,8 @@ import { formatDate } from '../lib/format'
 import { messageFor } from '../lib/messages'
 import { useStore } from '../lib/store'
 
-/** What the server says about the vault that this device knows to be otherwise. */
-export function ServerChanges() {
+/** What the storage says about the vault that this device knows to be otherwise. */
+export function StorageChanges() {
   const session = useSession()
   const { missing, returned } = useStore(session.library)
   const accept = useMutation({
@@ -18,22 +18,22 @@ export function ServerChanges() {
   })
   const check = useMutation({ mutationFn: () => session.refresh() })
   if (!missing.length && !returned.length) {
-    return <p className="py-6 text-[1.0625rem] text-muted">The server and this device agree.</p>
+    return <p className="py-6 text-[1.0625rem] text-muted">The storage and this device agree.</p>
   }
   return (
     <div className="flex flex-col gap-6">
       <Items
         title="Missing"
-        text="These were in the vault, and nothing proves that you deleted them. The server lost, changed or hides them."
+        text="These were in the vault, and nothing proves that you deleted them. The storage lost, changed or hides them."
         items={missing}
       />
       <Items
         title="Back again"
-        text="You deleted these, but the server lists them again. They are not shown in the library."
+        text="You deleted these, but the storage lists them again. They are not shown in the library."
         items={returned}
       />
       <p className="text-[0.9375rem] leading-snug text-muted">
-        If you restored a backup of the server yourself, this is expected. Otherwise someone may
+        If you restored a backup of the storage yourself, this is expected. Otherwise someone may
         have tampered with it. Do not delete originals you still have.
       </p>
       {accept.isError && <ErrorText>{messageFor(accept.error)}</ErrorText>}
@@ -42,7 +42,7 @@ export function ServerChanges() {
           {check.isPending ? 'Checking…' : 'Check again'}
         </Button>
         <Button variant="danger" disabled={accept.isPending} onClick={() => accept.mutate()}>
-          Accept what the server has
+          Accept what the storage has
         </Button>
       </div>
     </div>

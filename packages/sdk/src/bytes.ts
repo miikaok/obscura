@@ -29,6 +29,9 @@ export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+export const sha256 = async (data: BufferSource): Promise<Bytes> =>
+  new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+
 export const randomBytes = (length: number): Bytes => crypto.getRandomValues(new Uint8Array(length))
 
 /**

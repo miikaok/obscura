@@ -1,14 +1,7 @@
 // Runs every TypeScript project in parallel and fails if any of them fails.
 import { spawn } from 'node:child_process'
 
-const projects = [
-  'packages/sdk',
-  'apps/api',
-  'apps/web',
-  'apps/web/src/sw',
-  'apps/web/build',
-  'tests',
-]
+const projects = ['packages/sdk', 'apps/web', 'apps/web/src/sw', 'apps/web/build', 'tests']
 const results = await Promise.all(
   projects.map(
     (project) =>

@@ -45,13 +45,12 @@
     "FileNonce": "obscura/v1/file/nonce",
     "FileThumbnail": "obscura/v1/file/thumbnail",
     "PinBinding": "obscura/v1/device/pin-binding",
-    "PinProof": "obscura/v1/device/pin-proof",
     "RecoveryId": "obscura/v1/recovery/id",
-    "RecoveryProof": "obscura/v1/recovery/proof",
     "RecoveryWrap": "obscura/v1/recovery/wrap",
     "VaultFileWrap": "obscura/v1/vault/file-wrap",
     "VaultMemory": "obscura/v1/vault/memory",
-    "VaultRecord": "obscura/v1/vault/record"
+    "VaultRecord": "obscura/v1/vault/record",
+    "VaultStorage": "obscura/v1/vault/storage"
   },
   "memory": {
     "nonce": "777777777777777777777777",
@@ -172,12 +171,16 @@
   "recovery": {
     "id": "8f43cb317cdb4e8a255202512d124a3c",
     "nonce": "777777777777777777777777",
-    "proof": "f18744281a8a984d821cafadf1656d0c8e93f5daa16b9abff175d110bcc3df18",
     "secret": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
     "wrap_key": "6876160f8d812383813b2656bb93fc9346b1d190ef7343ee8bf7e5e5780b4d03",
     "wrapped_vault_key": "4f42530107010000777777777777777777777777880506fe84a999fb24e53fa29bca56571b322fc188c65cfb930cec9403aa43f0ead603f784b7d97cce6632514a306e3b"
   },
   "status": "draft",
+  "storage_access": {
+    "nonce": "777777777777777777777777",
+    "plaintext": "7b7d",
+    "sealed": "4f42530109010000777777777777777777777777acd5ae7693f3c17dfa62bb33d680f0694339"
+  },
   "unlock": {
     "argon2id": {
       "lanes": 1,
@@ -190,17 +193,16 @@
     "nonce": "777777777777777777777777",
     "pin": "493817",
     "pin_key": "fd17e6ebb6789ef0fe3a1b69556fdc89782fe0421472c0c25cb88d042f39ed1e",
-    "pin_proof": "38a6561ed928bf09692c71653a57f9f8bfacfdda6943e7fabe8c7f6510d223e1",
     "prf_output": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
     "salt": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-    "server_share": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
-    "wrap_key": "e1558461606fefcd42a3f7e5e78a01f380d5f734e1067546ac7a889dbb0e1b32",
-    "wrapped_vault_key": "4f42530106010000777777777777777777777777c2d83cb67d746a2508d35b0f13944f7d9ec05ff35e42a34ecae484d691745793e6ed4a673bc4aecf2445394d5cee34f6"
+    "wrap_key": "b2d0d2f3d64eece05a2ce9163e91ad130f3073ff1bf4e372114813dc780f59ef",
+    "wrapped_vault_key": "4f42530106010000777777777777777777777777f0807f381a92e0e4b8fa3863d041db112fc73851f9993a09e296927077b3020bfd01d30cb4a0e9d04e4b0499e8959d36"
   },
   "vault": {
     "file_wrap_key": "c361ac5fa29429b764bd07fcdd95ea34630d9a274fd31b15f490f66c6c8e415e",
     "memory_key": "672004719a608fccb125905a72c876e54e363ff17e7a4089e38c98023b285e7e",
     "record_key": "261d342035887f4018662f503d9f66dbba159488747232dc7f0de925e0fcc9fe",
+    "storage_key": "e66b563b925d14edceb8d5c37158af323dfa52e9b2529bb2f0f431d06dbbea18",
     "vault_id": "11111111111111111111111111111111",
     "vault_key": "5555555555555555555555555555555555555555555555555555555555555555"
   },

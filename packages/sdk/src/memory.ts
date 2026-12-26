@@ -1,12 +1,13 @@
-// What this device remembers about the vault, to notice when the server leaves
+// What this device remembers about the vault, to notice when the storage leaves
 // out files or brings back deleted ones. Kept encrypted under the vault key, so
-// the server can neither read nor imitate it.
+// the storage can neither read nor imitate it.
 import { type Bytes, utf8 } from './bytes'
 import { openMemory, sealMemory, type VaultKeys } from './keys'
 
 export interface MemoryStore {
   load(vaultId: Bytes): Promise<Bytes | undefined>
-  save(vaultId: Bytes, memory: Bytes): Promise<void>
+  /** Replaces it with what `change` makes of it. Other windows wait. */
+  update(vaultId: Bytes, change: (before: Bytes | undefined) => Promise<Bytes>): Promise<void>
 }
 
 export interface Remembered {
@@ -24,10 +25,36 @@ interface Content {
 /** Hides roughly how much is remembered. JSON ignores the spaces at its end. */
 const PADDING = 4096
 
+class State {
+  readonly live = new Map<string, Remembered>()
+  readonly deleted = new Set<string>()
+
+  static read(plain: Bytes): State {
+    const state = new State()
+    const { live, deleted } = JSON.parse(new TextDecoder().decode(plain)) as Content
+    for (const [id, name, createdMs] of live) state.live.set(id, { id, name, createdMs })
+    for (const id of deleted) state.deleted.add(id)
+    return state
+  }
+
+  write(): Bytes {
+    const content: Content = {
+      live: [...this.live.values()].map(({ id, name, createdMs }) => [id, name, createdMs]),
+      deleted: [...this.deleted],
+    }
+    const text = utf8(JSON.stringify(content))
+    const padded = new Uint8Array(Math.ceil(text.length / PADDING) * PADDING).fill(0x20)
+    padded.set(text)
+    return padded
+  }
+}
+
+type Change = (state: State) => void
+
 export class VaultMemory {
-  readonly #live = new Map<string, Remembered>()
-  readonly #deleted = new Set<string>()
-  #changed = false
+  #state = new State()
+  /** Not written yet. Kept apart, because other windows make changes as well. */
+  #changes: Change[] = []
   #saving: Promise<void> = Promise.resolve()
 
   private constructor(
@@ -41,65 +68,84 @@ export class VaultMemory {
     // Failing to read is not the same as having nothing: the next change would
     // replace a good memory with an empty one.
     const sealed = await store.load(keys.vaultId)
-    if (!sealed) return memory
+    memory.#state = (await memory.#read(sealed)) ?? memory.#state
+    return memory
+  }
+
+  async #read(sealed: Bytes | undefined): Promise<State | undefined> {
+    if (!sealed) return undefined
     try {
-      const text = new TextDecoder().decode(await openMemory(keys, sealed))
-      const { live, deleted } = JSON.parse(text) as Content
-      for (const [id, name, createdMs] of live) memory.#live.set(id, { id, name, createdMs })
-      for (const id of deleted) memory.#deleted.add(id)
+      return State.read(await openMemory(this.keys, sealed))
     } catch {
       // Damaged by this browser: no one else could have written here. The vault
       // itself is not affected, so it must still open.
+      return undefined
     }
-    return memory
   }
 
   /** What was known at this moment. Answers to later requests must agree. */
   snapshot(): { live: ReadonlyMap<string, Remembered>; deleted: ReadonlySet<string> } {
-    return { live: new Map(this.#live), deleted: new Set(this.#deleted) }
+    return { live: new Map(this.#state.live), deleted: new Set(this.#state.deleted) }
+  }
+
+  isLive(id: string): boolean {
+    return this.#state.live.has(id)
   }
 
   isDeleted(id: string): boolean {
-    return this.#deleted.has(id)
+    return this.#state.deleted.has(id)
   }
 
   /** An item that is in the vault. One known to be deleted stays deleted. */
   addLive({ id, name, createdMs }: Remembered): void {
-    if (this.#live.has(id) || this.#deleted.has(id)) return
-    this.#live.set(id, { id, name, createdMs })
-    this.#changed = true
+    if (this.isLive(id) || this.isDeleted(id)) return
+    this.#change(({ live, deleted }) => {
+      if (!deleted.has(id)) live.set(id, { id, name, createdMs })
+    })
   }
 
   addDeleted(id: string): void {
-    if (this.#deleted.has(id)) return
-    this.#live.delete(id)
-    this.#deleted.add(id)
-    this.#changed = true
+    if (this.isDeleted(id)) return
+    this.#change(({ live, deleted }) => {
+      live.delete(id)
+      deleted.add(id)
+    })
   }
 
-  /** Forgets items on request of the user, who accepts what the server says. */
+  /** Forgets items on request of the user, who accepts what the storage says. */
   forget(ids: Iterable<string>): void {
     for (const id of ids) {
-      if (this.#live.delete(id) || this.#deleted.delete(id)) this.#changed = true
+      if (!this.isLive(id) && !this.isDeleted(id)) continue
+      this.#change(({ live, deleted }) => {
+        live.delete(id)
+        deleted.delete(id)
+      })
     }
+  }
+
+  #change(change: Change): void {
+    change(this.#state)
+    this.#changes.push(change)
   }
 
   /** Writes changes, one after another. A failure only weakens later checks. */
   save(): Promise<void> {
-    if (!this.#changed) return this.#saving
-    this.#changed = false
     this.#saving = this.#saving.then(() => this.#write()).catch(() => {})
     return this.#saving
   }
 
   async #write(): Promise<void> {
-    const content: Content = {
-      live: [...this.#live.values()].map(({ id, name, createdMs }) => [id, name, createdMs]),
-      deleted: [...this.#deleted],
-    }
-    const text = utf8(JSON.stringify(content))
-    const padded = new Uint8Array(Math.ceil(text.length / PADDING) * PADDING).fill(0x20)
-    padded.set(text)
-    await this.store.save(this.keys.vaultId, await sealMemory(this.keys, padded))
+    const count = this.#changes.length
+    if (!count) return
+    await this.store.update(this.keys.vaultId, async (sealed) => {
+      const stored = await this.#read(sealed)
+      // Since this window last looked, another one may have added something.
+      if (stored) {
+        for (const change of this.#changes) change(stored)
+        this.#state = stored
+      }
+      return sealMemory(this.keys, this.#state.write())
+    })
+    this.#changes.splice(0, count)
   }
 }

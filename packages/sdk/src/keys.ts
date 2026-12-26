@@ -1,6 +1,6 @@
 // Key lifecycle. Every long-lived key is a non-extractable CryptoKey; raw bytes
 // exist only while a key is created, wrapped or recovered, and are wiped after.
-import { type Bytes, concat, randomBytes, utf8, wipe } from './bytes'
+import { type Bytes, concat, randomBytes, sha256, utf8, wipe } from './bytes'
 import { core, type FileContext, Kind } from './core'
 import { ObscuraError } from './errors'
 
@@ -18,19 +18,15 @@ const LABELS = [
   'vaultRecord',
   'vaultFileWrap',
   'recoveryId',
-  'recoveryProof',
   'recoveryWrap',
   'pinBinding',
-  'pinProof',
   'deviceWrap',
   'vaultMemory',
+  'vaultStorage',
 ] as const
 export type Label = (typeof LABELS)[number]
 
 export const label = (name: Label): Bytes => utf8(core.keyLabels()[LABELS.indexOf(name)] as string)
-
-export const sha256 = async (data: BufferSource): Promise<Bytes> =>
-  new Uint8Array(await subtle.digest('SHA-256', data))
 
 /** Imports secret bytes as an HKDF key that cannot be exported again. */
 export const importSecret = (secret: BufferSource): Promise<CryptoKey> =>
@@ -92,15 +88,18 @@ export interface VaultKeys {
   fileWrap: CryptoKey
   /** For what this device remembers about the vault. */
   memory: CryptoKey
+  /** For the storage credentials of this device. */
+  storage: CryptoKey
 }
 
 export async function deriveVaultKeys(vaultKey: CryptoKey, vaultId: Bytes): Promise<VaultKeys> {
-  const [record, fileWrap, memory] = await Promise.all([
+  const [record, fileWrap, memory, storage] = await Promise.all([
     deriveAes(vaultKey, 'vaultRecord', vaultId, ['encrypt', 'decrypt']),
     deriveAes(vaultKey, 'vaultFileWrap', vaultId, ['encrypt', 'unwrapKey']),
     deriveAes(vaultKey, 'vaultMemory', vaultId, ['encrypt', 'decrypt']),
+    deriveAes(vaultKey, 'vaultStorage', vaultId, ['encrypt', 'decrypt']),
   ])
-  return { vaultId, record, fileWrap, memory }
+  return { vaultId, record, fileWrap, memory, storage }
 }
 
 export const sealRecord = (keys: VaultKeys, id: Uint8Array, revision: number, record: Uint8Array) =>
@@ -114,6 +113,16 @@ export const sealMemory = (keys: VaultKeys, memory: Uint8Array) =>
 
 export const openMemory = (keys: VaultKeys, object: Uint8Array) =>
   openObject(keys.memory, Kind.DeviceMemory, core.deviceMemoryAad(keys.vaultId), object)
+
+export const sealAccess = (keys: VaultKeys, enrollmentId: Uint8Array, access: Uint8Array) => {
+  const aad = core.storageAccessAad(keys.vaultId, enrollmentId)
+  return sealRandom(keys.storage, Kind.StorageAccess, aad, access as Bytes)
+}
+
+export const openAccess = (keys: VaultKeys, enrollmentId: Uint8Array, object: Uint8Array) => {
+  const aad = core.storageAccessAad(keys.vaultId, enrollmentId)
+  return openObject(keys.storage, Kind.StorageAccess, aad, object)
+}
 
 // ── File keys ────────────────────────────────────────────────────────────────
 
@@ -239,40 +248,31 @@ export interface UnlockFactors {
   /** Argon2id output for the PIN. */
   pinKey: Bytes
   deviceKey: CryptoKey
-  enrollmentId: Bytes
-  salt: Bytes
   /** PRF output of the passkey. */
   prf: Bytes
 }
 
 /**
- * Mixes the stretched PIN with the browser-held device key. The proof for the
- * server depends on the passkey as well, so that even someone who has the
- * server's database *and* can use the device key has nothing to test PINs with.
+ * Combines all factors. The PIN counts only together with the device key and
+ * the passkey. The passkey contributes 256 bits that no storage ever holds, so
+ * a copy of the browser's database and of the bucket has nothing to test PINs
+ * with.
  */
-export async function bindPin(factors: UnlockFactors): Promise<{ boundPin: Bytes; proof: Bytes }> {
-  const message = concat(label('pinBinding'), factors.enrollmentId, factors.pinKey)
-  const boundPin = new Uint8Array(await subtle.sign('HMAC', factors.deviceKey, message))
-  wipe(message)
-  const material = concat(boundPin, factors.prf)
-  const proof = await deriveBytes(await importSecret(material), 'pinProof', factors.salt, 32)
-  wipe(material)
-  return { boundPin, proof }
-}
-
-/** Combines all factors: PIN and device key, passkey PRF output, server share. */
-export async function deviceWrapKey(boundPin: Bytes, prf: Bytes, share: Bytes, salt: Bytes) {
-  if (boundPin.length !== 32 || prf.length !== 32 || share.length !== 32) {
-    throw new ObscuraError('unwrap_failed')
-  }
-  const material = concat(boundPin, prf, share)
+export async function deviceWrapKey(
+  { pinKey, deviceKey, prf }: UnlockFactors,
+  { enrollmentId, salt }: { enrollmentId: Bytes; salt: Bytes },
+): Promise<CryptoKey> {
+  if (pinKey.length !== 32 || prf.length !== 32) throw new ObscuraError('unwrap_failed')
+  const message = concat(label('pinBinding'), enrollmentId, pinKey)
+  const boundPin = new Uint8Array(await subtle.sign('HMAC', deviceKey, message))
+  const material = concat(boundPin, prf)
   try {
     return await deriveAes(await importSecret(material), 'deviceWrap', salt, [
       'encrypt',
       'unwrapKey',
     ])
   } finally {
-    wipe(material)
+    wipe(message, boundPin, material)
   }
 }
 
@@ -301,7 +301,6 @@ export const unwrapVaultKeyForDevice = (
 
 export interface RecoveryKeys {
   id: Bytes
-  proof: Bytes
   wrap: CryptoKey
 }
 
@@ -309,12 +308,11 @@ export interface RecoveryKeys {
 export async function deriveRecoveryKeys(secret: Bytes): Promise<RecoveryKeys> {
   const key = await importSecret(secret)
   const salt = new Uint8Array()
-  const [id, proof, wrap] = await Promise.all([
+  const [id, wrap] = await Promise.all([
     deriveBytes(key, 'recoveryId', salt, 16),
-    deriveBytes(key, 'recoveryProof', salt, 32),
     deriveAes(key, 'recoveryWrap', salt, ['encrypt', 'decrypt']),
   ])
-  return { id, proof, wrap }
+  return { id, wrap }
 }
 
 export const wrapVaultKeyForRecovery = (

@@ -6,13 +6,13 @@ import { describe, expect, it } from 'vitest'
 import { type Bytes, toHex } from '../src/bytes'
 import { core, FileContext, ItemRecord, Kind, Manifest } from '../src/core'
 import {
-  bindPin,
   deriveFileKeys,
   deriveRecoveryKeys,
   deriveVaultKeys,
   deviceWrapKey,
   importSecret,
   label,
+  openAccess,
   openFileKey,
   openFileObject,
   openMemory,
@@ -42,7 +42,7 @@ const context = () =>
 describe('published vectors', () => {
   it('labels', () => {
     const names = Object.entries(v.labels as Record<string, string>)
-    expect(names).toHaveLength(13)
+    expect(names).toHaveLength(12)
     for (const [name, text] of names) {
       const key = (name[0]?.toLowerCase() + name.slice(1)) as Parameters<typeof label>[0]
       expect(new TextDecoder().decode(label(key))).toBe(text)
@@ -89,6 +89,9 @@ describe('published vectors', () => {
     expect(await openRecord(vault, hex(record_id), deleted_revision, deletion)).toHaveLength(0)
     await expect(openRecord(vault, hex(record_id), 1, deletion)).rejects.toThrow('integrity')
     expect(toHex(await openMemory(vault, hex(v.memory.sealed)))).toBe(v.memory.plaintext)
+    const access = hex(v.storage_access.sealed)
+    const opened = await openAccess(vault, hex(v.unlock.enrollment_id), access)
+    expect(toHex(opened)).toBe(v.storage_access.plaintext)
     const ctx = context()
     const wrapped = record.wrappedKey as Uint8Array
     const keys = await openFileKey(vault, wrapped, hex(v.file.file_id), 1, ctx)
@@ -112,10 +115,7 @@ describe('published vectors', () => {
     const enrollmentId = hex(u.enrollment_id)
     const salt = hex(u.salt)
     const prf = hex(u.prf_output)
-    const { boundPin, proof } = await bindPin({ pinKey, deviceKey, enrollmentId, salt, prf })
-    expect(toHex(boundPin)).toBe(u.bound_pin)
-    expect(toHex(proof)).toBe(u.pin_proof)
-    const key = await deviceWrapKey(boundPin, hex(u.prf_output), hex(u.server_share), salt)
+    const key = await deviceWrapKey({ pinKey, deviceKey, prf }, { enrollmentId, salt })
     const vaultId = hex(v.vault.vault_id)
     const wrapped = hex(u.wrapped_vault_key)
     const vaultKey = await unwrapVaultKeyForDevice(key, vaultId, enrollmentId, wrapped)
@@ -126,7 +126,6 @@ describe('published vectors', () => {
   it('recovery', async () => {
     const recovery = await deriveRecoveryKeys(hex(v.recovery.secret))
     expect(toHex(recovery.id)).toBe(v.recovery.id)
-    expect(toHex(recovery.proof)).toBe(v.recovery.proof)
     const wrapped = hex(v.recovery.wrapped_vault_key)
     const key = await unwrapVaultKeyForRecovery(recovery, hex(v.vault.vault_id), wrapped)
     expect(toHex(key)).toBe(v.vault.vault_key)

@@ -1,26 +1,35 @@
-// A simulated iPhone: real engine, real API, software passkey, in-memory store.
+// A simulated iPhone: real engine, a storage in memory that checks signatures,
+// software passkey, in-memory browser stores.
 import { argon2Sync, randomBytes } from 'node:crypto'
 import { expect } from 'vitest'
-import { type Api, ORIGIN, SETUP_CODE } from '../../../apps/api/tests/harness'
 import {
   createSoftAuthenticator,
   type SoftAuthenticator,
 } from '../../../tests/support/authenticator'
-import { type Bytes, toBase64Url } from '../src/bytes'
-import { type EngineEvent, type EnrollmentOffer, VaultEngine } from '../src/engine'
+import { type FakeS3, S3 } from '../../../tests/support/s3'
+import { type Attempts, admit } from '../src/attempts'
+import type { Bytes } from '../src/bytes'
+import {
+  type EngineEvent,
+  type EnrollmentOffer,
+  type StorageSettings,
+  VaultEngine,
+} from '../src/engine'
 import { ObscuraError } from '../src/errors'
+import type { PartName } from '../src/layout'
 import type { MemoryStore } from '../src/memory'
 import type { Outbox, OutboxEntry } from '../src/outbox'
-import type { PartName } from '../src/protocol'
-import type { Enrollment, EnrollmentStore } from '../src/store'
+import type { Enrollment, EnrollmentStore, RecordCache } from '../src/store'
 
 export const CHUNK = 64 * 1024
+export const ORIGIN = 'https://vault.test'
 /** Long enough that its digits do not turn up by chance in ciphertext or timestamps. */
 export const WIDTH = 403_291_857
 
 export interface Exchange {
   method: string
-  url: string
+  /** Path and query after the address of the bucket. */
+  path: string
   headers: string
   body: Buffer
 }
@@ -45,6 +54,7 @@ export const cheapPinKey = (pin: Uint8Array, salt: Uint8Array): Bytes =>
 export class FakeOutbox implements Outbox {
   readonly list = new Map<string, OutboxEntry>()
   readonly parts = new Map<string, Bytes>()
+  readonly claims = new Map<string, Promise<unknown>>()
   free = Number.POSITIVE_INFINITY
 
   entries = async () => [...this.list.values()].map((entry) => structuredClone(entry))
@@ -55,11 +65,23 @@ export class FakeOutbox implements Outbox {
     if (!this.list.has(entry.fileId)) throw new ObscuraError('not_found')
     await this.add(entry)
   }
-  remove = async (fileId: string) => {
+  claim = async <T>(fileId: string, _: AbortSignal, run: () => Promise<T>): Promise<T> => {
+    const before = this.claims.get(fileId)
+    const task = (async () => {
+      await before?.catch(() => {})
+      return run()
+    })()
+    this.claims.set(fileId, task)
+    return task
+  }
+  remove = async (fileId: string, condition: (entry: OutboxEntry) => boolean = () => true) => {
+    const entry = this.list.get(fileId)
+    if (!entry || !condition(entry)) return false
     this.list.delete(fileId)
     for (const key of [...this.parts.keys()]) {
       if (key.startsWith(`${fileId}/`)) this.parts.delete(key)
     }
+    return true
   }
   write = async (fileId: string, name: PartName, part: Bytes) => {
     if (this.list.has(fileId)) this.parts.set(`${fileId}/${name}`, part.slice())
@@ -70,8 +92,12 @@ export class FakeOutbox implements Outbox {
 
 export class Device {
   stored: Enrollment | undefined
+  attempts: Attempts | undefined
   memory: Bytes | undefined
   memoryFails = false
+  #updating: Promise<void> = Promise.resolve()
+  settings: StorageSettings = { ...S3, capBytes: null }
+  readonly records = new Map<string, Bytes>()
   readonly outbox = new FakeOutbox()
   readonly traffic: Exchange[] = []
   readonly events: EngineEvent[] = []
@@ -79,7 +105,7 @@ export class Device {
   engine: VaultEngine
 
   constructor(
-    private readonly api: Api,
+    private readonly storage: FakeS3,
     readonly passkey: SoftAuthenticator = createSoftAuthenticator(),
   ) {
     this.engine = this.#newEngine()
@@ -89,9 +115,24 @@ export class Device {
     load: async () => this.stored,
     save: async (enrollment) => {
       this.stored = enrollment
+      this.attempts = undefined
+    },
+    replaceStorage: async (enrollmentId, storage) => {
+      if (!this.stored || !Buffer.from(this.stored.enrollmentId).equals(enrollmentId)) return false
+      this.stored = { ...this.stored, storage }
+      return true
     },
     clear: async () => {
       this.stored = undefined
+      this.attempts = undefined
+    },
+    countAttempt: async (now) => {
+      const admission = admit(this.attempts, now)
+      this.attempts = admission.attempts
+      return admission
+    },
+    resetAttempts: async () => {
+      this.attempts = undefined
     },
   }
 
@@ -100,8 +141,21 @@ export class Device {
       if (this.memoryFails) throw new DOMException('Connection lost', 'UnknownError')
       return this.memory
     },
-    save: async (_, memory) => {
-      this.memory = memory
+    update: async (_, change) => {
+      const before = this.#updating
+      this.#updating = (async () => {
+        await before.catch(() => {})
+        this.memory = await change(this.memory)
+      })()
+      return this.#updating
+    },
+  }
+
+  #records: RecordCache = {
+    load: async () => new Map(this.records),
+    update: async (_, added, dropped) => {
+      for (const id of dropped) this.records.delete(id)
+      for (const [id, record] of added) this.records.set(id, record)
     },
   }
 
@@ -111,6 +165,7 @@ export class Device {
         fetch: (url, init) => this.#fetch(url, init),
         store: this.#store,
         memory: this.#memory,
+        records: this.#records,
         outbox: this.outbox,
         // OpenSSL instead of the WASM core, and cheap: these tests are not about cost.
         stretchPin: async (pin, salt) => cheapPinKey(pin, salt),
@@ -122,86 +177,61 @@ export class Device {
   }
 
   async #fetch(url: string, init: RequestInit): Promise<Response> {
-    const body = init.body ? Buffer.from(init.body as Uint8Array | string) : Buffer.alloc(0)
+    const body = init.body ? Buffer.from(init.body as Uint8Array) : Buffer.alloc(0)
     const headers = new Headers(init.headers)
     const exchange = {
       method: init.method ?? 'GET',
-      url,
+      path: url.slice(S3.url.length + (url[S3.url.length] === '/' ? 1 : 0)),
       headers: JSON.stringify([...headers]),
       body,
     }
     this.traffic.push(exchange)
     init.signal?.throwIfAborted()
     return this.intercept(exchange, async () => {
-      const response = await this.api.mf.dispatchFetch(`${ORIGIN}${url}`, {
-        method: exchange.method,
-        headers: {
-          ...Object.fromEntries(headers),
-          ...(body.length ? { 'content-length': `${body.length}` } : {}),
-        },
-        ...(body.length ? { body } : {}),
-      })
+      const { method } = exchange
+      const arrayBuffer = async () => Uint8Array.from(body).buffer
+      const response = await this.storage.handle({ method, url, headers, arrayBuffer })
       init.signal?.throwIfAborted()
-      return response as unknown as Response
+      return response
     })
   }
 
-  async #enroll(offer: EnrollmentOffer, pin: string, revokeOthers: boolean) {
+  async #enroll(offer: EnrollmentOffer, pin: string) {
     await this.engine.stretchPin(digits(pin))
     const created = await this.passkey.create(
       {
-        challenge: offer.challenge,
+        challenge: new Uint8Array(32),
         rp: { name: 'Obscura', id: 'vault.test' },
         user: { id: randomBytes(16), name: 'v', displayName: 'v' },
         pubKeyCredParams: [],
       },
       ORIGIN,
     )
-    await this.engine.finishEnrollment({
-      registration: {
-        id: created.id,
-        clientDataJSON: toBase64Url(created.response.clientDataJSON),
-        attestationObject: toBase64Url(created.response.attestationObject as ArrayBuffer),
-      },
-      prf: await this.#prf(Uint8Array.from(Buffer.from(created.id, 'base64url')), offer.prfSalt),
-      revokeOthers,
-    })
+    const credentialId = Uint8Array.from(Buffer.from(created.id, 'base64url'))
+    const prf = await this.prf(credentialId, offer.prfSalt)
+    await this.engine.finishEnrollment({ credentialId, syncable: true, prf })
   }
 
-  async #prf(credentialId: Bytes, salt: Bytes): Promise<Bytes> {
-    const { prf } = await this.sign(credentialId, salt, new Uint8Array(32))
-    return prf
-  }
-
-  async sign(credentialId: Bytes, salt: Bytes, challenge: Bytes) {
+  async prf(credentialId: Bytes, salt: Bytes): Promise<Bytes> {
     const credential = await this.passkey.get(
       {
-        challenge,
+        challenge: new Uint8Array(32),
         allowCredentials: [{ type: 'public-key', id: credentialId }],
         extensions: { prf: { eval: { first: salt } } },
       },
       ORIGIN,
     )
-    const first = credential.getClientExtensionResults().prf?.results?.first as ArrayBuffer
-    return {
-      prf: new Uint8Array(first),
-      assertion: {
-        id: credential.id,
-        clientDataJSON: toBase64Url(credential.response.clientDataJSON),
-        authenticatorData: toBase64Url(credential.response.authenticatorData as ArrayBuffer),
-        signature: toBase64Url(credential.response.signature as ArrayBuffer),
-      },
-    }
+    return new Uint8Array(credential.getClientExtensionResults().prf?.results?.first as ArrayBuffer)
   }
 
   async create(pin: string): Promise<string> {
-    const offer = await this.engine.beginCreate(SETUP_CODE)
-    await this.#enroll(offer, pin, false)
+    const offer = await this.engine.beginCreate(this.settings)
+    await this.#enroll(offer, pin)
     return offer.recoveryPhrase as string
   }
 
-  async recover(phrase: string, pin: string, revokeOthers = false): Promise<void> {
-    await this.#enroll(await this.engine.beginRecover(phrase), pin, revokeOthers)
+  async recover(phrase: string, pin: string): Promise<void> {
+    await this.#enroll(await this.engine.beginRecover(this.settings, phrase), pin)
   }
 
   /** Terminating the worker loses everything but what the browser stores. */
@@ -209,11 +239,10 @@ export class Device {
     this.engine = this.#newEngine()
   }
 
-  async unlock(pin: string, tamper: (prf: Bytes) => Bytes = (prf) => prf): Promise<void> {
+  async unlock(pin: string, tamper: (prf: Bytes) => Bytes = (prf) => prf) {
     const offer = await this.engine.beginUnlock()
     await this.engine.stretchPin(digits(pin))
-    const { assertion, prf } = await this.sign(offer.credentialId, offer.prfSalt, offer.challenge)
-    await this.engine.unlock({ assertion, prf: tamper(prf) })
+    return this.engine.unlock({ prf: tamper(await this.prf(offer.credentialId, offer.prfSalt)) })
   }
 
   async import(

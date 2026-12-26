@@ -8,7 +8,7 @@ const MAX_MIME_BYTES: usize = 127;
 const FLAG_THUMBNAIL: u8 = 1;
 
 /// Records are padded to a multiple of this size, which hides name lengths and
-/// makes most files and folders indistinguishable to the server.
+/// makes most files and folders indistinguishable to the storage.
 pub const RECORD_BUCKET: usize = 512;
 /// Longest item name, in UTF-8 bytes.
 pub const MAX_NAME_BYTES: usize = 255;
@@ -23,7 +23,7 @@ pub enum ItemKind {
     Folder = 2,
 }
 
-/// Everything about a stored file that the server must not learn.
+/// Everything about a stored file that the storage must not learn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDetails {
     /// Identifier of the file's encrypted objects.

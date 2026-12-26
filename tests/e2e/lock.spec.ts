@@ -1,5 +1,6 @@
 // Locking has to remove everything, at once, and nothing may bring it back.
 import type { Page } from '@playwright/test'
+import type { Exchange } from '../support/network'
 import {
   chooseFiles,
   createVault,
@@ -11,6 +12,9 @@ import {
   tiles,
   unlock,
 } from './vault'
+
+const isVaultCreation = ({ to, method, path }: Exchange) =>
+  to === 'storage' && method === 'PUT' && path === '/vault'
 
 /** Everything on the page that could still show or reach vault content. */
 const remains = (page: Page) =>
@@ -71,9 +75,9 @@ test('leaving the app covers the screen and locks in the same tick', async ({ pa
 })
 
 test('a vault whose setup ends while the app is away stays closed', async ({ page, network }) => {
-  network.holdAfter(0, ({ path }) => path === '/api/enroll/finish')
+  network.holdAfter(0, isVaultCreation)
   const setup = createVault(page).catch(() => 'did not open')
-  const finish = () => network.exchanges.find(({ path }) => path === '/api/enroll/finish')
+  const finish = () => network.exchanges.find(isVaultCreation)
   await expect.poll(finish, { timeout: 20_000 }).toBeDefined()
   await setHidden(page, true)
   network.release()
@@ -84,14 +88,19 @@ test('a vault whose setup ends while the app is away stays closed', async ({ pag
   await unlock(page)
 })
 
-test('leaving while the vault opens does not freeze the lock screen', async ({ page, network }) => {
+test('leaving while the vault opens does not freeze the lock screen', async ({ page }) => {
   await createVault(page)
   await page.getByRole('button', { name: 'Lock now' }).click()
-  const opened = () =>
-    network.exchanges.filter(({ path, status }) => path === '/api/unlock' && status === 200).length
-  await enterPin(page)
-  await expect.poll(opened, { intervals: [10] }).toBe(1)
   // The moon opens for a quarter of a second before the library appears.
+  await page.evaluate(() => {
+    const real = window.setTimeout
+    window.setTimeout = ((run: () => void, ms?: number) => {
+      if (ms === 260) document.body.dataset.opening = ''
+      return real(run, ms)
+    }) as typeof setTimeout
+  })
+  await enterPin(page)
+  await page.waitForSelector('[data-opening]', { state: 'attached' })
   await setHidden(page, true)
   await setHidden(page, false)
   await page.waitForTimeout(500)
@@ -99,14 +108,16 @@ test('leaving while the vault opens does not freeze the lock screen', async ({ p
   await unlock(page)
 })
 
-test('a setup that never reached the server can be started again', async ({ page, network }) => {
-  network.missing = ({ path }) => path === '/api/enroll/finish'
+test('a setup that never reached the storage can be started again', async ({ page, network }) => {
+  network.holdAfter(0, isVaultCreation)
   const setup = createVault(page).catch(() => 'did not open')
-  const sent = () => network.exchanges.some(({ path }) => path === '/api/enroll/finish')
-  await expect.poll(sent, { timeout: 20_000 }).toBe(true)
+  await expect.poll(() => network.exchanges.some(isVaultCreation), { timeout: 20_000 }).toBe(true)
+  // The request dies with the page.
+  network.missing = isVaultCreation
   await page.reload()
   expect(await setup).toBe('did not open')
-  await expect(page.getByText(/The last setup did not finish/)).toBeVisible()
+  network.release()
+  await expect(page.getByRole('button', { name: 'Create a vault' })).toBeVisible()
   network.missing = () => false
   await createVault(page)
 })
@@ -130,17 +141,17 @@ test('no history entry from before a lock is left ahead or behind', async ({ pag
   await unlock(page)
 })
 
-test('locking revokes the server session', async ({ page, request, network }) => {
+test('a locked vault sends nothing more', async ({ page, network }) => {
   await createVault(page)
+  network.holdAfter(1)
+  await chooseFiles(page, ['sea', 'dunes', 'arches', 'room'].map(fixture))
+  await expect.poll(() => network.chunkUploads.length).toBeGreaterThan(1)
   await page.getByRole('button', { name: 'Lock now' }).click()
-  const revoked = () => network.exchanges.find(({ method }) => method === 'DELETE')
-  await expect.poll(() => revoked()?.headers.authorization).toMatch(/^Bearer /)
-  const token = revoked()?.headers.authorization as string
-  await expect
-    .poll(async () =>
-      (await request.get('/api/records', { headers: { authorization: token } })).status(),
-    )
-    .toBe(401)
+  await page.waitForTimeout(300)
+  const before = network.exchanges.filter(({ to }) => to === 'storage').length
+  network.release()
+  await page.waitForTimeout(1_500)
+  expect(network.exchanges.filter(({ to }) => to === 'storage').length).toBe(before)
 })
 
 test('two minutes without a touch lock the vault', async ({ page }) => {
@@ -189,4 +200,34 @@ test('repeated wrong PINs have to wait', async ({ page }) => {
   await enterPin(page, '111222')
   await expect(page.getByRole('alert')).toContainText(/Try again in (1:00|0:5\d)/)
   await expect(page.getByRole('button', { name: '1', exact: true })).toBeDisabled()
+  // Neither a restart nor the right PIN shortens that.
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible()
+  await enterPin(page)
+  await expect(page.getByRole('alert')).toContainText(/Try again in 0:\d\d/)
+})
+
+test('after the tenth wrong PIN only the recovery phrase helps', async ({ page }) => {
+  await createVault(page)
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  // Nine wrong PINs would take hours, so their count is put where it is kept.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const open = indexedDB.open('obscura')
+        open.onsuccess = () => {
+          const change = open.result.transaction('enrollment', 'readwrite')
+          change.objectStore('enrollment').put({ failures: 9, lastMs: 0 }, 'attempts')
+          change.oncomplete = () => {
+            open.result.close()
+            resolve()
+          }
+        }
+      }),
+  )
+  await enterPin(page, '111222')
+  await expect(page.getByRole('heading', { name: 'This device lost access' })).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: 'I have a recovery phrase' }).click()
+  await expect(page.getByRole('heading', { name: 'Enter the storage key' })).toBeVisible()
 })

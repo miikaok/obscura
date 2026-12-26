@@ -1,11 +1,43 @@
-// The round trip against a real deployment. It creates a vault, so it needs the
-// setup code, and it deletes everything it stored. Run by name:
-//   OBSCURA_LIVE=1 OBSCURA_SETUP_CODE=$(cat .setup-code) \
+// The round trip against a real deployment and its real storage, which has to be
+// empty: the test creates a vault there and removes everything again. Run by name:
+//   OBSCURA_LIVE=1 OBSCURA_STORAGE_KEY_ID=... OBSCURA_STORAGE_SECRET=... \
 //   OBSCURA_URL=https://... npx playwright test live --project=chromium
-// The empty test vault stays behind until scripts/remove-empty-vaults.mjs runs.
-import { createVault, enterPin, expect, test, tiles } from './vault'
+import { AwsClient } from 'aws4fetch'
+import { createVault, enterPin, expect, STORAGE_KEY, test, tiles } from './vault'
 
 test.skip(!process.env.OBSCURA_LIVE, 'set OBSCURA_LIVE=1')
+
+/** What is in the bucket. A test must not find, or remove, anything of a person. */
+async function openStorage() {
+  const answer = await fetch(new URL('/storage.json', process.env.OBSCURA_URL))
+  const { url, region } = (await answer.json()) as { url: string; region: string }
+  const aws = new AwsClient({
+    accessKeyId: STORAGE_KEY.id,
+    secretAccessKey: STORAGE_KEY.secret,
+    region,
+    service: 's3',
+  })
+  const list = async () => {
+    const response = await aws.fetch(`${url}?list-type=2`)
+    if (!response.ok) throw new Error(`Listing the storage: ${response.status}`)
+    const keys = (await response.text()).matchAll(/<Key>([^<]*)<\/Key>/g)
+    return [...keys].map(([, key]) => key as string)
+  }
+  const clear = async () => {
+    for (let keys = await list(); keys.length; keys = await list()) {
+      for (const key of keys) await aws.fetch(`${url}/${key}`, { method: 'DELETE' })
+    }
+  }
+  return { list, clear }
+}
+
+let clear: (() => Promise<void>) | undefined
+test.beforeAll(async () => {
+  const storage = await openStorage()
+  expect(await storage.list(), 'the storage is in use').toEqual([])
+  clear = storage.clear
+})
+test.afterAll(() => clear?.())
 
 test('a deployed vault passes the device test and can be emptied', async ({
   page,
