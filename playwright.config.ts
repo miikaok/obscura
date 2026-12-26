@@ -37,6 +37,8 @@ export default defineConfig({
           command: `node scripts/dev.mjs --port ${port} --state test-results/state`,
           url: `http://localhost:${port}`,
           reuseExistingServer: false,
+          // Killed outright, the script could not end Wrangler, and the run would hang.
+          gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
         },
       }),
 })
