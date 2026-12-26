@@ -1,0 +1,14 @@
+node_modules/
+target/
+dist/
+.wrangler/
+packages/sdk/wasm/
+apps/web/sourcemaps/
+test-results/
+playwright-report/
+.dev.vars
+.setup-code
+*.log
+.tools/
+apps/api/wrangler.dev.json
+.setup-code.json

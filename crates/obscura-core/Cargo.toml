@@ -1,0 +1,23 @@
+[package]
+name = "obscura-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Platform-independent Obscura vault format: parsing, chunk planning, range mapping and integrity."
+
+[dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+sha2 = { version = "=0.11.3", default-features = false }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+aes-gcm = "=0.11.1"
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+proptest = "=1.12.0"
+serde_json = "=1.0.157"
+
+[lints]
+workspace = true

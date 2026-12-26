@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+/* A phone on its side: too low to stack a heading on a keypad. */
+@custom-variant short (@media (orientation: landscape) and (max-height: 500px));
+
+@theme {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-black: #000;
+  --color-room: #0b0b0c;
+  --color-raised: #161618;
+  --color-lifted: #222326;
+  --color-line: rgb(255 255 255 / 0.09);
+  --color-light: #ecebe6;
+  --color-muted: #a3a5aa;
+  --color-faint: #85888f;
+  /* Cyanotype blue. Only for progress, selection and focus. */
+  --color-accent: #9dbad5;
+  --color-danger: #ff7a70;
+
+  --font-sans: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --radius-sheet: 1.75rem;
+  --ease-settle: cubic-bezier(0.22, 0.8, 0.24, 1);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The moon loader. One turn is one eclipse. */
+@layer components {
+  .moon {
+    --moon-shadow: #1a1b1e;
+  }
+  .moon-orbit,
+  .moon-shadow {
+    transform-origin: 50px 50px;
+  }
+  .moon-shadow {
+    fill: var(--moon-shadow);
+    animation: moon-wane 2.4s ease-in-out infinite;
+  }
+  .moon-orbit {
+    animation: moon-orbit 2.4s cubic-bezier(0.55, 0.2, 0.45, 0.8) infinite;
+  }
+  .moon-pinhole {
+    animation: moon-glimmer 2.4s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .moon-orbit,
+    .moon-shadow {
+      animation: none;
+    }
+  }
+}
+
+@keyframes moon-orbit {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@keyframes moon-wane {
+  50% {
+    transform: translateY(6px) scale(1.09);
+  }
+}
+
+@keyframes moon-glimmer {
+  50% {
+    opacity: 0.15;
+  }
+}
+
+@layer base {
+  :root {
+    --inset-top: env(safe-area-inset-top, 0px);
+    --inset-bottom: env(safe-area-inset-bottom, 0px);
+    --inset-left: env(safe-area-inset-left, 0px);
+    --inset-right: env(safe-area-inset-right, 0px);
+    /* Height of the software keyboard, kept current by viewport.ts. */
+    --keyboard: 0px;
+    color-scheme: dark;
+  }
+
+  /* On iOS this follows the text size chosen in Settings; rem units scale. */
+  @supports (-webkit-touch-callout: none) {
+    html {
+      /* biome-ignore lint/a11y/useGenericFontNames: a system font keyword, not a family. */
+      font: -apple-system-body;
+    }
+  }
+
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--color-room);
+    color: var(--color-light);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    touch-action: manipulation;
+  }
+
+  #app {
+    position: fixed;
+    inset: 0;
+  }
+
+  /* Labels, not text to copy: a long press must not start a selection. Fields
+     and the checksum opt in. Newer WebKit no longer inherits this, hence `*`. */
+  * {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  img,
+  video {
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  #cover {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: none;
+    place-items: center;
+    background: var(--color-room);
+  }
+
+  :root[data-covered] #cover {
+    display: grid;
+  }
+}
+
+@utility screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: var(--inset-left);
+  padding-right: var(--inset-right);
+}
+
+@utility scroller {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}

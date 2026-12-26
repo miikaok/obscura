@@ -1,0 +1,45 @@
+{
+  "name": "obscura",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build": "npm run build:wasm && npm run build -w @obscura/web",
+    "typecheck": "node scripts/typecheck.mjs",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test:core": "cargo test --workspace",
+    "test:sdk": "npm test -w @obscura/sdk",
+    "test:api": "npm test -w @obscura/api",
+    "test:e2e": "playwright test",
+    "dev": "node scripts/dev.mjs",
+    "deploy": "node scripts/deploy.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@biomejs/biome": "2.6.12",
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@playwright/test": "1.66.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2",
+    "wrangler": "4.177.0"
+  }
+}

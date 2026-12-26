@@ -1,0 +1,208 @@
+// Visits every screen, checks accessibility and saves a picture for review.
+import AxeBuilder from '@axe-core/playwright'
+import type { Page } from '@playwright/test'
+import {
+  addPasskey,
+  answerCheck,
+  chooseFiles,
+  choosePin,
+  createVault,
+  enterPin,
+  expect,
+  filmFile,
+  fixture,
+  type Observed,
+  openApp,
+  readPhrase,
+  reveal,
+  SETUP_CODE,
+  test,
+  tiles,
+  unlock,
+  waitForLibrary,
+} from './vault'
+
+type Shoot = (name: string) => Promise<void>
+
+/** Text that a long press would select, apart from fields and marked values. */
+const selectable = (page: Page) =>
+  page.evaluate(() =>
+    [...document.body.querySelectorAll<HTMLElement>('*:not(input, textarea, .select-text)')]
+      .filter((element) =>
+        [...element.childNodes].some((n) => n.nodeType === 3 && n.nodeValue?.trim()),
+      )
+      .filter((element) => {
+        const style = getComputedStyle(element)
+        return (style.userSelect || style.getPropertyValue('-webkit-user-select')) !== 'none'
+      })
+      .filter((element) => !['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(element.tagName))
+      .map((element) => element.textContent),
+  )
+
+/** Takes numbered pictures and checks each screen with axe. */
+function photographer(page: Page, observed: Observed, project: string, prefix: string): Shoot {
+  let number = 0
+  return async (name) => {
+    // Let entrances finish.
+    await page.waitForTimeout(500)
+    const file = `${prefix}${String(++number).padStart(2, '0')}-${name}.png`
+    const before = observed.problems.length
+    await page.screenshot({ path: `docs/screens/${project}/${file}` })
+    // To take a picture, Playwright adds a style element, which the CSP refuses.
+    const added = observed.problems.splice(before)
+    observed.problems.push(...added.filter((text) => !text.includes('Refused to apply a style')))
+    const { violations } = await new AxeBuilder({ page }).analyze()
+    const found = violations.map(({ id, nodes }) => `${id}: ${nodes[0]?.html}`)
+    expect.soft(found, name).toEqual([])
+    expect.soft(await selectable(page), name).toEqual([])
+  }
+}
+
+test('every screen', async ({ page, observed }, info) => {
+  const shoot = photographer(page, observed, info.project.name, '')
+  await openApp(page)
+  await shoot('welcome')
+  await page.getByRole('button', { name: 'Create a vault' }).click()
+  const inSafari = page.getByRole('button', { name: 'Continue in Safari instead' })
+  if (await inSafari.isVisible()) {
+    await shoot('install')
+    await inSafari.click()
+  }
+  await page.getByLabel(/It was generated/).fill('wrong-code')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByRole('alert')).toBeVisible()
+  await shoot('setup-code-error')
+  await page.getByLabel(/It was generated/).fill(SETUP_CODE)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await shoot('choose-pin')
+  await choosePin(page)
+  await shoot('recovery-phrase-hidden')
+  const words = await readPhrase(page)
+  await shoot('recovery-phrase')
+  await page.getByRole('button', { name: 'I wrote them down' }).click()
+  await shoot('phrase-check')
+  await answerCheck(page, words)
+  await shoot('passkey')
+  await addPasskey(page)
+  await waitForLibrary(page)
+  await shoot('empty')
+
+  const names = ['room', 'stairs', 'dunes', 'arches', 'stones', 'sea']
+  await chooseFiles(page, [...names, ...names, 'dunes', 'sea'].map(fixture))
+  await expect(page.getByText(/^Importing \d+ items$/)).toBeVisible()
+  await shoot('importing')
+  await expect(tiles(page)).toHaveCount(14)
+  await expect(page.getByText(/^Importing/)).toBeHidden()
+  await shoot('library')
+
+  await tiles(page).nth(3).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('img')).toBeVisible()
+  await shoot('viewer')
+  await page.getByRole('button', { name: 'Save original' }).click()
+  await expect(page.getByText('Identical to the file you imported.')).toBeVisible()
+  await shoot('save-original')
+  await page.goBack()
+  await page.getByRole('button', { name: 'Delete' }).click()
+  await shoot('delete')
+  await page.getByRole('button', { name: 'Keep' }).click()
+  await page.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByText(/used$/)).toBeVisible()
+  await shoot('settings')
+  await page.getByRole('button', { name: /Test this device/ }).click()
+  await shoot('device-test')
+  await page.goBack()
+  await page.goBack()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  await shoot('locked')
+  for (const digit of '111222') {
+    await page.getByRole('button', { name: digit, exact: true }).click()
+  }
+  await expect(page.getByRole('alert')).toHaveText('Wrong PIN.')
+  await shoot('wrong-pin')
+  await page.getByRole('button', { name: 'Recover' }).click()
+  await page.getByLabel(/All 24 words/).fill('abandon ability able')
+  await shoot('recover')
+  await page.getByRole('button', { name: 'Back' }).click()
+  await unlock(page)
+})
+
+test('difficult states', async ({ page, observed, network }, info) => {
+  const shoot = photographer(page, observed, info.project.name, 'x')
+  const path = filmFile(info)
+  const name = 'IMG_0412.MOV'
+
+  await createVault(page)
+  network.holdAfter(6)
+  await chooseFiles(page, path)
+  await expect.poll(() => network.chunkUploads.length).toBeGreaterThan(6)
+  await page.getByRole('button', { name: /Importing 1 item/ }).click()
+  await shoot('import-running')
+  await page.reload()
+  network.release()
+  await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible()
+  await enterPin(page)
+  await expect(page.getByText('One import to finish')).toBeVisible()
+  await page.getByRole('button', { name: /One import to finish/ }).click()
+  await shoot('import-interrupted')
+  await page.getByLabel(`Original of ${name}`).setInputFiles(path)
+  await expect(page.getByText('Everything is imported.')).toBeVisible({ timeout: 30_000 })
+  await page.goBack()
+  await chooseFiles(page, ['sea', 'arches', 'stones', 'dunes', 'stairs'].map(fixture))
+  await expect(tiles(page)).toHaveCount(6)
+  await expect(page.getByText(/^Importing/)).toBeHidden()
+
+  await page.getByRole('button', { name: /^Video/ }).click()
+  await expect
+    .poll(() => page.locator('#app video').evaluate((video: HTMLVideoElement) => video.readyState))
+    .toBeGreaterThan(2)
+  await shoot('video')
+  await (await reveal(page, 'Fullscreen')).click()
+  await page.getByRole('button', { name: 'Lock the screen' }).click()
+  await shoot('screen-locked')
+  const box = await (await reveal(page, 'Hold to unlock')).boundingBox()
+  if (!box) throw new Error('no unlock button')
+  await page.mouse.move(box.x + box.width / 2, box.y + 30)
+  await page.mouse.down()
+  await expect(page.getByRole('button', { name: 'Leave fullscreen' })).toBeVisible()
+  await page.mouse.up()
+  await page.goBack()
+
+  // Closing the viewer gives the whole display back.
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
+  const { width, height } = page.viewportSize() as { width: number; height: number }
+  await page.setViewportSize({ width: height, height: width })
+  await shoot('landscape-library')
+  // The film was imported in the browser under test, thumbnail included.
+  await expect(page.getByRole('button', { name: /^Video, / }).locator('img')).toBeVisible()
+  await tiles(page).first().click()
+  await shoot('landscape-photo')
+  await page.goBack()
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  for (const name of ['1', '0', 'Recover']) {
+    await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
+  }
+  await shoot('landscape-lock')
+  await page.setViewportSize({ width, height })
+
+  // The largest text size outside the accessibility range is 23 pt.
+  await page.evaluate(() => document.documentElement.style.setProperty('font-size', '23px'))
+  await shoot('large-text-lock')
+  await enterPin(page)
+  await expect(tiles(page)).toHaveCount(6)
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByText(/used$/)).toBeVisible()
+  await shoot('large-text-settings')
+  await page.goBack()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  await page.evaluate(() => document.documentElement.style.removeProperty('font-size'))
+
+  await page.getByRole('button', { name: 'Recover' }).click()
+  await page.getByLabel(/All 24 words/).fill('abandon ability able')
+  await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '336px'))
+  await shoot('keyboard')
+})

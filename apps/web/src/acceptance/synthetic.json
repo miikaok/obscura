@@ -1,0 +1,30 @@
+{
+  "photo": {
+    "size": 1076744,
+    "sha256": "38af87ed424dc07841861b3454a0a29695eda3b88c9d42297a5d7c8d3843957a"
+  },
+  "film": {
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "seconds": 12,
+    "framesPerLoop": 360,
+    "variants": [
+      {
+        "loops": 4,
+        "size": 71712491,
+        "sha256": "23d34e0d695d14bdf123800e5e5f5f52cbd80fabb2493ba362014db1dfb26bc4"
+      },
+      {
+        "loops": 14,
+        "size": 250991731,
+        "sha256": "57d08f25ecdd71df29f36be6c70ee7e91e34555ee2fde621186d9e459621b6fd"
+      },
+      {
+        "loops": 56,
+        "size": 1003964539,
+        "sha256": "8758021683b34c00c7801ddbb25539d806f93685038c64fa7704c1824a4175d1"
+      }
+    ]
+  }
+}

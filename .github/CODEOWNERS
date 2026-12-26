@@ -1,0 +1,3 @@
+# Changes here can reach the PIN, the keys or the deployment. Protect `main` and
+# require a review from code owners. Replace the name if the repository moves.
+* @miikaok

@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/pkg",
+      "!**/target",
+      "!**/sourcemaps",
+      "!**/test-results*",
+      "!**/playwright-report",
+      "!**/.wrangler",
+      "!apps/api/wrangler.dev.json",
+      "!**/.tools",
+      "!**/*.md",
+      "!vectors",
+      "!packages/sdk/wasm",
+      "!apps/web/public/brand",
+      "!apps/web/src/acceptance/synthetic.json",
+      "!apps/web/public/synthetic"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
+  "css": { "parser": { "tailwindDirectives": true } },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "overrides": [
+    {
+      "includes": ["apps/web/index.html"],
+      "linter": { "rules": { "a11y": { "noSvgWithoutTitle": "off" } } }
+    }
+  ]
+}

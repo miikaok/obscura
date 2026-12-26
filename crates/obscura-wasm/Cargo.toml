@@ -1,0 +1,18 @@
+[package]
+name = "obscura-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Thin wasm-bindgen adapter around obscura-core."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+obscura-core = { path = "../obscura-core" }
+wasm-bindgen = "=0.2.130"
+
+[lints.rust]
+missing_docs = "warn"
