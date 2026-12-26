@@ -42,8 +42,11 @@ enrollment to one browser, and it is protected by the browser, not by hardware.
    vault key into a key object that script cannot export.
 
 A wrong PIN counts before the answer is sent, also with parallel requests. After the 5th to 9th
-failure you wait 1, 5, 15, 60 and 240 minutes. The 10th destroys the share for good, and only the
-recovery phrase helps. After the next correct PIN the app tells you how many wrong ones came before.
+failure you wait 1, 5, 15, 60 and 240 minutes. The 10th deletes the share, and only the recovery
+phrase helps. **Whoever controls the database can undo both**: D1 can be
+[restored](https://developers.cloudflare.com/d1/reference/time-travel/) to any moment of the last 7
+days, 30 on a paid plan. See [the PIN limit](pin-limit.md). After the next correct PIN the app tells
+you how many wrong ones came before.
 
 ## What an attacker can do with copies
 
@@ -54,7 +57,7 @@ recovery phrase helps. After the next correct PIN the app tells you how many wro
 | Browser storage, and use of the device key       | No, there is nothing to compare with          | No                                       |
 | Both of the above                                | No, the proof also depends on the passkey     | No                                       |
 | Both, and the passkey                            | **Yes.** Six digits last hours at most        | Yes                                      |
-| Passkey and live server                          | Ten guesses, then the share is gone           | Only with this browser's storage as well |
+| Passkey and live server                          | No. Ten guesses online, then no more          | Only with this browser's storage as well |
 | Recovery phrase and live server, or its database | Not needed                                    | **Yes**                                  |
 
 The fourth row was a review finding: until 26 December 2026 the proof did not include the passkey.

@@ -16,6 +16,7 @@ The vault treats all of it alike and never looks at the content.
 | The same, changing data | Altered content is detected. So is hiding files or bringing deleted ones back, on a device that has seen them, see [below](#omission-and-rollback) |
 | The same, **changing the app itself** | **Can steal everything at the next unlock.** See [client delivery](#client-delivery) |
 | Someone with the storage key only | Can read ciphertext and **delete it**. Keep a [backup](deploying.md#recovery) |
+| Whoever controls the server and also has your phone and its passcode | **Can find the PIN and open the vault.** The limit of ten attempts does not hold against them, see [the PIN limit](pin-limit.md) |
 | Someone with your unlocked phone | Needs your PIN and Face ID or passcode once the vault has locked |
 | Someone who knows your phone passcode | Can use the passkey, but still needs the PIN: ten attempts, with growing waits |
 | Someone who takes over your Apple account | May get the synced passkey. Lacks the PIN and this browser's device key |

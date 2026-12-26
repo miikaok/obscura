@@ -67,6 +67,7 @@ Open <http://localhost:8787> and create a vault with the setup code `local-setup
 | Know what it costs | [Costs](docs/deploying.md#costs) |
 | Get back in after losing a phone or PIN | [Recovery](docs/deploying.md#recovery) |
 | Test it on an iPhone | [iPhone test](docs/testing.md#iphone-test) |
+| Know what ten wrong PINs do, and what they do not | [The PIN limit](docs/pin-limit.md) |
 | Understand how the keys work | [Keys and cryptography](docs/cryptography.md) |
 | Read the encrypted files with other software | [File format](docs/format.md) |
 | See what reviews have found | [Security reviews](docs/reviews.md) |
