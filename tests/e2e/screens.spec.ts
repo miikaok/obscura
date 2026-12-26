@@ -16,6 +16,7 @@ import {
   readPhrase,
   reveal,
   SETUP_CODE,
+  tapControl,
   test,
   tiles,
   unlock,
@@ -160,7 +161,7 @@ test('difficult states', async ({ page, observed, network }, info) => {
     .poll(() => page.locator('#app video').evaluate((video: HTMLVideoElement) => video.readyState))
     .toBeGreaterThan(2)
   await shoot('video')
-  await (await reveal(page, 'Fullscreen')).click()
+  await tapControl(page, 'Fullscreen')
   await page.getByRole('button', { name: 'Lock the screen' }).click()
   await shoot('screen-locked')
   const box = await (await reveal(page, 'Hold to unlock')).boundingBox()

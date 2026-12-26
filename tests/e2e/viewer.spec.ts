@@ -6,8 +6,8 @@ import {
   FILM_SECONDS,
   filmFile,
   fixture,
-  reveal,
   setHidden,
+  tapControl,
   test,
   tiles,
   touch,
@@ -71,9 +71,7 @@ test('photos zoom under two fingers and never show an edge', async ({ page }) =>
   const zoomed = await placement(page)
   expect(zoomed.scale).toBeGreaterThan(3)
   // Pull far beyond the left edge: it has to come back to rest at the border.
-  await touch(page, [[60, 430, 390, 430]])
-  await touch(page, [[60, 430, 390, 430]])
-  await touch(page, [[60, 430, 390, 430]])
+  for (let pull = 0; pull < 4; pull++) await touch(page, [[60, 430, 390, 430]])
   const { width } = page.viewportSize() as { width: number }
   const edge = await placement(page)
   expect(edge.x).toBeCloseTo((width * (edge.scale - 1)) / 2, 0)
@@ -103,7 +101,7 @@ test('a film loops, zooms, and scrubs finer the higher the finger is', async ({ 
   })
   await expect.poll(() => film(page, 'currentTime'), { timeout: 20_000 }).toBeLessThan(20)
   expect(await film(page, 'paused')).toBe(false)
-  await (await reveal(page, 'Pause')).click()
+  await tapControl(page, 'Pause')
 
   const { width } = page.viewportSize() as { width: number }
   const drag = async (rise: number) => {

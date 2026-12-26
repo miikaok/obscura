@@ -55,14 +55,24 @@ test('the device test passes: lock halfway, resume, seek, export', async ({ page
   await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible({ timeout: 30_000 })
   await enterPin(page)
   const steps = page.getByRole('dialog', { name: 'Test this device' }).locator('[data-status]')
-  await expect(steps.nth(4)).toHaveAttribute('data-status', /passed|failed/, { timeout: 70_000 })
+  const read = () => steps.evaluateAll((all) => all.map((step) => step.getAttribute('data-status')))
+  // A failed step ends the test, so waiting for the last one alone would hide it.
+  await expect
+    .poll(async () => (await read()).includes('failed') || (await read())[4] === 'passed', {
+      timeout: 70_000,
+    })
+    .toBe(true)
   const report = await page.evaluate(() => localStorage.getItem('obscura.device-test'))
   await info.attach('report', { body: report ?? '', contentType: 'application/json' })
   console.log(info.project.name, report)
-  const statuses = await steps.evaluateAll((all) =>
-    all.map((step) => step.getAttribute('data-status')),
-  )
-  expect(statuses).toEqual(['passed', 'passed', 'passed', 'passed', 'passed', 'waiting'])
+  expect(await read(), report ?? '').toEqual([
+    'passed',
+    'passed',
+    'passed',
+    'passed',
+    'passed',
+    'waiting',
+  ])
 })
 
 test('an import survives a crash and continues with the same file only', async ({

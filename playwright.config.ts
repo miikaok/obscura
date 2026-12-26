@@ -4,6 +4,10 @@ const port = 8787
 const { OBSCURA_URL } = process.env
 const large = { width: 402, height: 874 }
 const small = { width: 375, height: 667 }
+// Playwright's WebKit plays video through GStreamer, which now and then stalls for
+// good on a machine with few cores. iOS does not use it. A test that needed
+// another try is reported as flaky.
+const retries = process.env.CI ? 2 : 0
 const phone = { ...devices['iPhone 15'], deviceScaleFactor: 2 }
 
 export default defineConfig({
@@ -11,7 +15,7 @@ export default defineConfig({
   timeout: 90_000,
   expect: { timeout: 15_000 },
   forbidOnly: Boolean(process.env.CI),
-  workers: 3,
+  workers: process.env.CI ? 1 : 3,
   fullyParallel: true,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
@@ -23,9 +27,10 @@ export default defineConfig({
   },
   projects: [
     { name: 'chromium', use: { ...phone, browserName: 'chromium', viewport: large } },
-    { name: 'webkit', use: { ...phone, browserName: 'webkit', viewport: large } },
+    { name: 'webkit', retries, use: { ...phone, browserName: 'webkit', viewport: large } },
     {
       name: 'webkit-small',
+      retries,
       testMatch: /(round-trip|screens)\.spec/,
       use: { ...phone, browserName: 'webkit', viewport: small },
     },

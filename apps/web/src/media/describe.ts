@@ -3,8 +3,10 @@ import type { MediaDetails, Vault } from '@obscura/sdk'
 
 const SHORT_SIDE = 420
 const MAX_LONG_SIDE = 900
-const VIDEO_TIMEOUT_MS = 8_000
+/** For the first try and the second. A video that opens at all does so well within the first. */
+const VIDEO_TIMEOUTS_MS = [4_000, 8_000]
 const DECODE = 'decode'
+const STALLED = 'stalled'
 
 const byExtension: Record<string, string> = {
   heic: 'image/heic',
@@ -63,19 +65,24 @@ async function describeImage(file: File): Promise<MediaDetails> {
 
 /**
  * WebKit now and then fails to open a video that it opens a moment later, most
- * of all when several start together.
+ * of all when several start together. On a busy device it can also stall for good.
  */
 async function describeVideo(file: File, vault: Vault): Promise<MediaDetails> {
-  for (let attempt = 1; ; attempt++) {
+  let [failures, stalls] = [0, 0]
+  for (;;) {
     try {
-      return await openVideo(file, vault)
+      return await openVideo(file, vault, VIDEO_TIMEOUTS_MS[stalls] as number)
     } catch (error) {
-      if (attempt === 4 || vault.signal.aborted || (error as Error).message !== DECODE) throw error
+      if (vault.signal.aborted) throw error
+      const { message } = error as Error
+      if (message === DECODE && ++failures < 4) continue
+      if (message === STALLED && ++stalls < VIDEO_TIMEOUTS_MS.length) continue
+      throw error
     }
   }
 }
 
-async function openVideo(file: File, vault: Vault): Promise<MediaDetails> {
+async function openVideo(file: File, vault: Vault, timeoutMs: number): Promise<MediaDetails> {
   const url = vault.createUrl(file)
   const video = document.createElement('video')
   // WebKit draws nothing from a video outside the document. The page covers
@@ -96,13 +103,13 @@ async function openVideo(file: File, vault: Vault): Promise<MediaDetails> {
     video.src = url
     document.body.append(video)
     // iOS loads no frames until playback is requested. Muted video may start.
-    const loaded = once(video, 'loadeddata', vault.signal)
+    const loaded = once(video, 'loadeddata', vault.signal, timeoutMs)
     void video.play().catch(() => {})
     await loaded
     video.pause()
     const { videoWidth: width, videoHeight: height } = video
     const durationMs = Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0
-    const sought = once(video, 'seeked', vault.signal)
+    const sought = once(video, 'seeked', vault.signal, timeoutMs)
     video.currentTime = Math.min(1, video.duration / 10 || 0)
     await sought
     const thumbnail = await renderFrame(video, vault.signal)
@@ -114,13 +121,18 @@ async function openVideo(file: File, vault: Vault): Promise<MediaDetails> {
   }
 }
 
-function once(target: HTMLVideoElement, type: string, locked: AbortSignal): Promise<void> {
+function once(
+  target: HTMLVideoElement,
+  type: string,
+  locked: AbortSignal,
+  timeoutMs: number,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const signal = AbortSignal.any([locked, AbortSignal.timeout(VIDEO_TIMEOUT_MS)])
-    if (signal.aborted) return reject(new Error('stopped'))
+    const signal = AbortSignal.any([locked, AbortSignal.timeout(timeoutMs)])
+    if (signal.aborted) return reject(new Error(STALLED))
     target.addEventListener(type, () => resolve(), { once: true, signal })
     target.addEventListener('error', () => reject(new Error(DECODE)), { once: true, signal })
-    signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
+    signal.addEventListener('abort', () => reject(new Error(STALLED)), { once: true })
   })
 }
 

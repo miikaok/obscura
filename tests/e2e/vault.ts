@@ -233,3 +233,10 @@ export async function reveal(page: Page, name: string): Promise<Locator> {
   }).toPass({ timeout: 15_000 })
   return button
 }
+
+/** Reveals and taps in one go: the controls may hide again in between. */
+export async function tapControl(page: Page, name: string): Promise<void> {
+  await expect(async () => {
+    await (await reveal(page, name)).click({ timeout: 1_000 })
+  }).toPass({ timeout: 15_000 })
+}

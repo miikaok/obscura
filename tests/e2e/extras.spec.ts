@@ -8,6 +8,7 @@ import {
   filmFile,
   fixture,
   reveal,
+  tapControl,
   test,
   tiles,
   touch,
@@ -54,9 +55,9 @@ test('tour', async ({ page }, info) => {
   await pause(500)
   await page.mouse.up()
   await pause()
-  await (await reveal(page, 'Fullscreen')).click()
+  await tapControl(page, 'Fullscreen')
   await pause()
-  await (await reveal(page, 'Lock the screen')).click()
+  await tapControl(page, 'Lock the screen')
   await pause()
   const box = await (await reveal(page, 'Hold to unlock')).boundingBox()
   if (!box) throw new Error('no moon')

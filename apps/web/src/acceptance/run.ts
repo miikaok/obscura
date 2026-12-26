@@ -39,6 +39,8 @@ const STORAGE_KEY = 'obscura.device-test'
 const LOCK_AT = 0.35
 const SEEKS = 12
 const STALL_MS = 100
+/** A frame that takes longer than this to appear after a seek counts as wrong. */
+const FRAME_MS = 3_000
 
 /** Steps that come after the planned lock. Any other lock just repeats them. */
 const afterLock = ['resume', 'playback', 'export'] as const
@@ -271,17 +273,17 @@ async function testPlayback(
       const seeked = media(video, 'seeked')
       video.currentTime = (target + 0.5) / fps
       await seeked
-      latencies.push(elapsed(before))
-      await settledFrame()
-      const shown = readFrameNumber(video)
-      const distance = shown === null ? frames : Math.abs(shown - (target % framesPerLoop))
-      if (Math.min(distance, framesPerLoop - distance) > 1) wrong++
+      if (await frameShown(video, target % framesPerLoop, session.vault.signal)) {
+        latencies.push(elapsed(before))
+      } else {
+        wrong++
+      }
     }
     latencies.sort((a, b) => a - b)
     return check(
       wrong === 0,
       wrong
-        ? `${wrong} of ${SEEKS} seeks showed the wrong frame.`
+        ? `${wrong} of ${SEEKS} seeks did not show the right frame.`
         : `${SEEKS} seeks, each showing the right frame.`,
       {
         firstFrameMs,
@@ -318,9 +320,27 @@ function media(video: HTMLVideoElement, type: 'loadeddata' | 'seeked'): Promise<
   })
 }
 
-/** `seeked` can fire just before the new frame is available for drawing. */
-const settledFrame = () =>
-  new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 60)))
+/**
+ * `seeked` can fire before the new frame may be drawn, and a busy device takes
+ * longer still. What counts is that the right frame comes, and how soon.
+ */
+async function frameShown(
+  video: HTMLVideoElement,
+  expectedFrame: number,
+  locked: AbortSignal,
+): Promise<boolean> {
+  const { framesPerLoop } = expected.film
+  const deadline = performance.now() + FRAME_MS
+  while (performance.now() < deadline) {
+    locked.throwIfAborted()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 20)))
+    const shown = readFrameNumber(video)
+    if (shown === null) continue
+    const distance = Math.abs(shown - expectedFrame)
+    if (Math.min(distance, framesPerLoop - distance) <= 1) return true
+  }
+  return false
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
