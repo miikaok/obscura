@@ -1,7 +1,17 @@
 // How controls respond to touch beyond their action: ticks and text selection.
 // A tick itself can only be felt on an iPhone. This checks that the switches it
 // needs are in place, survive a drag, and change nothing about the controls.
-import { chooseFiles, createVault, expect, filmFile, openApp, PIN, test, tiles } from './vault'
+import {
+  chooseFiles,
+  createVault,
+  expect,
+  filmFile,
+  openApp,
+  PIN,
+  tapControl,
+  test,
+  tiles,
+} from './vault'
 
 test('ticks sit on a few controls and stay out of the way', async ({ page }, info) => {
   await createVault(page)
@@ -27,9 +37,9 @@ test('ticks sit on a few controls and stay out of the way', async ({ page }, inf
     await page.mouse.up()
   }
 
-  await page.getByRole('button', { name: 'Fullscreen' }).click()
+  await tapControl(page, 'Fullscreen')
   await expect(taps).toHaveCount(1)
-  await page.getByRole('button', { name: 'Lock the screen' }).click()
+  await tapControl(page, 'Lock the screen')
   await expect(page.getByRole('button', { name: 'Hold to unlock' })).toBeVisible()
   await page.reload()
 

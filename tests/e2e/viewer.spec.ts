@@ -6,6 +6,7 @@ import {
   FILM_SECONDS,
   filmFile,
   fixture,
+  reveal,
   setHidden,
   tapControl,
   test,
@@ -153,7 +154,7 @@ test('a locked screen can only be left by holding the moon', async ({ page }) =>
   await page.getByRole('button', { name: 'Fullscreen' }).click()
   await expect(dialog).toHaveAttribute('data-mode', 'full')
   await expect(unreachable(page, 'Close')).toHaveCount(1)
-  await page.getByRole('button', { name: 'Lock the screen' }).click()
+  await tapControl(page, 'Lock the screen')
 
   await touch(page, [[200, 300, 200, 700]])
   await page.keyboard.press('Escape')
@@ -163,15 +164,14 @@ test('a locked screen can only be left by holding the moon', async ({ page }) =>
   await expect(dialog).toHaveAttribute('data-mode', 'locked')
   expect(await placement(page)).toEqual({ scale: 1, x: 0, y: 0 })
 
-  const unlock = page.getByRole('button', { name: 'Hold to unlock' })
   // Controls fade after a while, and a tap brings them back.
   await expect(unreachable(page, 'Hold to unlock')).toHaveCount(1)
   await page.mouse.click(200, 300)
   await expect(unreachable(page, 'Hold to unlock')).toHaveCount(0)
-  await unlock.click()
+  await tapControl(page, 'Hold to unlock')
   await page.waitForTimeout(200)
   await expect(dialog).toHaveAttribute('data-mode', 'locked')
-  const box = await unlock.boundingBox()
+  const box = await (await reveal(page, 'Hold to unlock')).boundingBox()
   if (!box) throw new Error('no unlock button')
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.down()
@@ -182,7 +182,7 @@ test('a locked screen can only be left by holding the moon', async ({ page }) =>
 
   // Locking the vault goes before everything else.
   await page.getByRole('button', { name: 'Fullscreen' }).click()
-  await page.getByRole('button', { name: 'Lock the screen' }).click()
+  await tapControl(page, 'Lock the screen')
   await setHidden(page, true)
   await setHidden(page, false)
   await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible()

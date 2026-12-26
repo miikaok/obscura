@@ -182,7 +182,7 @@ test('difficult states', async ({ page, observed, network }, info) => {
     .toBeGreaterThan(2)
   await shoot('video')
   await tapControl(page, 'Fullscreen')
-  await page.getByRole('button', { name: 'Lock the screen' }).click()
+  await tapControl(page, 'Lock the screen')
   await shoot('screen-locked')
   const box = await (await reveal(page, 'Hold to unlock')).boundingBox()
   if (!box) throw new Error('no unlock button')
