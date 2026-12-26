@@ -7,7 +7,10 @@ import { createVault, enterPin, expect, test, tiles } from './vault'
 
 test.skip(!process.env.OBSCURA_LIVE, 'set OBSCURA_LIVE=1')
 
-test('a deployed vault passes the device test and can be emptied', async ({ page }, info) => {
+test('a deployed vault passes the device test and can be emptied', async ({
+  page,
+  observed,
+}, info) => {
   test.setTimeout(300_000)
   await createVault(page)
   await page.getByRole('button', { name: 'Settings' }).click()
@@ -29,6 +32,7 @@ test('a deployed vault passes the device test and can be emptied', async ({ page
   await page.goBack()
   // Behind a sheet that is still closing, the library counts as hidden.
   await expect(tiles(page)).toHaveCount(2)
+  expect(observed.problems).toEqual([])
   for (let left = 2; left > 0; left--) {
     await tiles(page).first().click()
     await page.getByRole('button', { name: 'Delete', exact: true }).click()
@@ -40,5 +44,7 @@ test('a deployed vault passes the device test and can be emptied', async ({ page
     await expect(tiles(page)).toHaveCount(left - 1)
   }
   await expect(page.getByText('Nothing in here yet')).toBeVisible()
+  // The player may still be loading the film that is deleted under it.
+  observed.problems = observed.problems.filter((text) => !text.endsWith('Error: stream'))
   expect(statuses.slice(0, 5)).toEqual(Array(5).fill('passed'))
 })
