@@ -239,8 +239,11 @@ export async function touch(page: Page, fingers: [number, number, number, number
 /** The viewer's controls leave after a few seconds. A tap brings them back. */
 export async function reveal(page: Page, name: string): Promise<Locator> {
   const button = page.getByRole('button', { name, exact: true })
+  // Faded controls are transparent and inert, which Playwright still calls visible.
+  const faded = page.locator('[inert]').getByRole('button', { name, exact: true })
   await expect(async () => {
-    if (!(await button.isVisible())) await page.mouse.click(200, 300)
+    if (await faded.count()) await page.mouse.click(200, 300)
+    await expect(faded).toHaveCount(0, { timeout: 1_000 })
     await expect(button).toBeVisible({ timeout: 1_000 })
   }).toPass({ timeout: 15_000 })
   return button

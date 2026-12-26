@@ -101,6 +101,8 @@ test('a film loops, zooms, and scrubs finer the higher the finger is', async ({ 
   })
   await expect.poll(() => film(page, 'currentTime'), { timeout: 20_000 }).toBeLessThan(20)
   expect(await film(page, 'paused')).toBe(false)
+  // The controls have to leave first, or a fast machine never tests that a tap brings them back.
+  await expect(unreachable(page, 'Pause')).toHaveCount(1)
   await tapControl(page, 'Pause')
 
   const { width } = page.viewportSize() as { width: number }
