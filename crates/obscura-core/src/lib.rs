@@ -22,7 +22,10 @@ mod record;
 mod transfer;
 mod wire;
 
-pub use context::{FileContext, NONCE_DIGEST_LEN, record_aad, vault_key_aad, wrapped_file_key_aad};
+pub use context::{
+    FileContext, NONCE_DIGEST_LEN, device_memory_aad, record_aad, vault_key_aad,
+    wrapped_file_key_aad,
+};
 pub use envelope::{
     Envelope, FORMAT_VERSION, HEADER_LEN, Kind, NONCE_LEN, OVERHEAD, Suite, TAG_LEN,
 };

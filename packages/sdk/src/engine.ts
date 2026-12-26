@@ -29,21 +29,26 @@ import {
   wrapVaultKeyForRecovery,
 } from './keys'
 import { type ExportOutcome, Gauge, type MediaStream, OpenFile, serveStream } from './media'
+import { type MemoryStore, type Remembered, VaultMemory } from './memory'
+import type { Outbox, OutboxEntry, SealedPart } from './outbox'
 import { sealChunk } from './pipeline'
 import type {
   AssertionPayload,
   EnrollFinishRequest,
+  PartName,
   RegistrationPayload,
   VaultResponse,
 } from './protocol'
 import { THUMBNAIL_MAX_BYTES } from './protocol'
 import type { Enrollment, EnrollmentStore, KdfParams } from './store'
+import { type UploadProgress, upload } from './uploader'
 
-const UPLOADS_IN_FLIGHT = 4
 const OPEN_FILES = 3
 const FILE_VERSION = 1
 const PENDING_REVISION = 0
 const PUBLISHED_REVISION = 1
+/** An empty record with this revision proves that the owner deleted the item. */
+const DELETED_REVISION = 2
 const RECOVERY_BITS = 256
 const KDF: KdfParams = { memoryKib: 64 * 1024, passes: 3, lanes: 1 }
 
@@ -59,20 +64,28 @@ export interface Item {
   durationMs: number
   createdMs: number
   hasThumbnail: boolean
+  /** Encrypted, but so far only on this device. */
+  onlyHere: boolean
 }
 
-export interface PendingImport extends Item {
-  confirmedChunks: number
-  chunkCount: number
-  /** False after a reload or lock: the user has to choose the file again. */
-  sourceAvailable: boolean
+/** An import whose encryption never finished, or that belongs to another device. */
+export interface UnfinishedImport {
+  fileId: string
+  name: string
+  size: number
+  /** `here`: the original has to be chosen again. */
+  place: 'here' | 'elsewhere'
 }
 
 export interface Library {
   items: Item[]
-  pending: PendingImport[]
+  unfinished: UnfinishedImport[]
   /** Records that failed authentication. Never silently hidden. */
   damaged: number
+  /** Items this device knows of, which the server left out without proof. */
+  missing: Remembered[]
+  /** Deleted items that the server lists again. */
+  returned: Remembered[]
 }
 
 export interface MediaDetails {
@@ -82,22 +95,17 @@ export interface MediaDetails {
   thumbnail?: ArrayBuffer
 }
 
-export interface ImportSource extends MediaDetails {
+export interface ImportSource {
   file: Blob
   name: string
   mime: string
   createdMs: number
-  parent?: string
 }
 
-export interface ImportProgress {
+export interface ImportProgress extends UploadProgress {
   type: 'import'
   fileId: string
-  doneBytes: number
-  totalBytes: number
-  uploadedChunks: number
-  /** Chunks found intact on the server, not sent again. */
-  skippedChunks: number
+  phase: 'sealing' | 'uploading'
 }
 
 /** How a streamed export ended. Only `done` means that every byte was verified. */
@@ -133,6 +141,8 @@ export interface SessionInfo {
 export interface Environment {
   fetch: Fetch
   store: EnrollmentStore
+  memory: MemoryStore
+  outbox: Outbox
   stretchPin(pin: Bytes, salt: Bytes, params: KdfParams): Promise<Bytes>
   delay?: (ms: number, signal?: AbortSignal) => Promise<void>
   chunkSize?: number
@@ -170,13 +180,21 @@ export class VaultEngine {
   readonly #api: ApiClient
   readonly #gauge = new Gauge()
   readonly #files = new Map<string, StoredFile>()
-  readonly #sources = new Map<string, Blob>()
+  /** Originals of imports that this session has not encrypted yet. */
+  readonly #sources = new Map<string, ImportSource>()
+  /** Imports whose encrypted parts are, or will be, on this device. */
+  readonly #local = new Map<string, OutboxEntry>()
   readonly #open = new Map<string, Promise<OpenFile>>()
   readonly #streams = new Map<string, MediaStream>()
   #draft: Draft | undefined
   #signIn: Promise<SignIn> | undefined
   #pinKey: Promise<Bytes> | undefined
   #keys: VaultKeys | undefined
+  #memory: Promise<VaultMemory> | undefined
+  /** Imports that are being encrypted or uploaded right now. */
+  readonly #work = new Map<string, { abort: AbortController; done: Promise<unknown> }>()
+  /** What the last look at the library could not explain. */
+  #unexplained: string[] = []
 
   constructor(
     private readonly env: Environment,
@@ -451,60 +469,131 @@ export class VaultEngine {
 
   vaultStatus = (signal?: AbortSignal): Promise<VaultResponse> => this.#api.vault(signal)
 
+  /** Read once per unlock. Every later change goes through this one copy. */
+  #remember(): Promise<VaultMemory> {
+    this.#memory ??= VaultMemory.open(this.#vault, this.env.memory).catch((error) => {
+      this.#memory = undefined
+      throw error
+    })
+    return this.#memory
+  }
+
+  /** The state of a record, or `invalid` if this vault did not write it. */
+  async #openRecord(
+    id: string,
+    revision: number,
+    body: string,
+  ): Promise<StoredFile | 'deleted' | 'invalid'> {
+    try {
+      const plain = await openRecord(this.#vault, fromBase64Url(id), revision, fromBase64Url(body))
+      if (revision === PUBLISHED_REVISION) return readRecord(id, plain)
+      if (revision === DELETED_REVISION && plain.length === 0) return 'deleted'
+    } catch {}
+    return 'invalid'
+  }
+
+  async #openDraft(recordId: string, draft: string): Promise<StoredFile | undefined> {
+    try {
+      const id = fromBase64Url(recordId)
+      const plain = await openRecord(this.#vault, id, PENDING_REVISION, fromBase64Url(draft))
+      return readRecord(recordId, plain)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Finds what this device has encrypted, also in an earlier session or tab. */
+  async #loadLocal(): Promise<number> {
+    let damaged = 0
+    const vaultId = toBase64Url(this.#vault.vaultId)
+    for (const entry of await this.env.outbox.entries()) {
+      const { fileId, recordId, sealed, draft } = entry
+      if (entry.vaultId !== vaultId || this.#local.has(fileId)) continue
+      const file = sealed
+        ? await this.#openRecord(recordId, PUBLISHED_REVISION, sealed.record)
+        : await this.#openDraft(recordId, draft)
+      if (typeof file !== 'object') {
+        damaged++
+        continue
+      }
+      this.#local.set(fileId, entry)
+      this.#files.set(fileId, file)
+    }
+    return damaged
+  }
+
   async library(signal?: AbortSignal): Promise<Library> {
-    const vault = this.#vault
+    const memory = await this.#remember()
+    // Both before the request: an import or deletion that ends while the answer
+    // is on its way must not look like a trick of the server.
+    const known = memory.snapshot()
+    let damaged = await this.#loadLocal()
+    const localBefore = new Set(this.#local.keys())
     const [records, uploads] = await Promise.all([
       this.#api.records(signal),
       this.#api.uploads(signal),
     ])
-    let damaged = 0
-    const decode = async (id: string, revision: number, body: string, expected: number) => {
-      try {
-        // Otherwise the server could pass off an unfinished version as the last.
-        if (revision !== expected) throw new ObscuraError('integrity')
-        const plain = await openRecord(vault, fromBase64Url(id), revision, fromBase64Url(body))
-        return readRecord(id, plain)
-      } catch {
-        damaged++
-        return undefined
+
+    const items = new Map<string, Item>()
+    const returned: Remembered[] = []
+    const stored: string[] = []
+    const explained = new Set<string>()
+    const opened = await Promise.all(
+      records.map(async ({ id, revision, body }) => ({
+        id,
+        state: await this.#openRecord(id, revision, body),
+      })),
+    )
+    for (const { id, state } of opened) {
+      if (state === 'invalid') {
+        if (!known.live.has(id)) damaged++
+        continue
+      }
+      explained.add(id)
+      if (state === 'deleted') {
+        memory.addDeleted(id)
+      } else if (known.deleted.has(id)) {
+        returned.push({ id, name: state.item.name, createdMs: state.item.createdMs })
+      } else if (!memory.isDeleted(id)) {
+        memory.addLive(state.item)
+        this.#files.set(state.item.fileId, state)
+        items.set(state.item.fileId, state.item)
+        stored.push(state.item.fileId)
       }
     }
-    const published = await Promise.all(
-      records.map(({ id, revision, body }) =>
-        body === null ? undefined : decode(id, revision, body, PUBLISHED_REVISION),
-      ),
-    )
-    const pending = await Promise.all(
-      uploads.map(async (upload) => {
-        const file = await decode(
-          upload.recordId,
-          PENDING_REVISION,
-          upload.record,
-          PENDING_REVISION,
-        )
-        if (!file) return undefined
-        const confirmed = await this.#api.confirmedChunks(upload.id, signal).catch((error) => {
-          // Published or given up a moment ago, perhaps on another device.
-          if (asObscuraError(error).code === 'not_found') return undefined
-          throw error
-        })
-        if (!confirmed) return undefined
-        this.#files.set(upload.id, file)
-        return {
-          ...file.item,
-          confirmedChunks: confirmed.size,
-          chunkCount: upload.chunkCount,
-          sourceAvailable: this.#sources.has(upload.id),
-        }
-      }),
-    )
-    const items: Item[] = []
-    for (const file of published) {
-      if (!file) continue
-      this.#files.set(file.item.fileId, file)
-      items.push(file.item)
+    const missing = [...known.live.values()].filter(({ id }) => !explained.has(id))
+    this.#unexplained = [...missing, ...returned].map(({ id }) => id)
+    await memory.save()
+    // Published, but this device was locked before it could tidy up.
+    for (const fileId of stored) {
+      if (!this.#local.get(fileId)?.sealed || this.#work.has(fileId)) continue
+      await this.env.outbox.remove(fileId)
+      this.#local.delete(fileId)
     }
-    return { items, pending: pending.filter((entry) => entry !== undefined), damaged }
+
+    const unfinished: UnfinishedImport[] = []
+    for (const fileId of new Set([...localBefore, ...this.#local.keys()])) {
+      const item = this.#files.get(fileId)?.item
+      if (!item || items.has(fileId)) continue
+      const entry = this.#local.get(fileId)
+      if (entry && !entry.sealed) unfinished.push(describeUnfinished(item, 'here'))
+      else items.set(fileId, { ...item, onlyHere: entry !== undefined })
+    }
+    for (const { id, recordId, record } of uploads) {
+      if (items.has(id) || this.#local.has(id)) continue
+      const file = await this.#openDraft(recordId, record)
+      if (file) unfinished.push(describeUnfinished(file.item, 'elsewhere'))
+      else damaged++
+    }
+    return { items: [...items.values()], unfinished, damaged, missing, returned }
+  }
+
+  /** The user accepts what the server lists as the state of the vault. */
+  async acceptChanges(): Promise<void> {
+    const memory = await this.#remember()
+    memory.forget(this.#unexplained)
+    this.#unexplained = []
+    await memory.save()
   }
 
   #file(fileId: string): StoredFile {
@@ -513,32 +602,93 @@ export class VaultEngine {
     return file
   }
 
+  /** Runs one step of an import so that `#stop` can end it. */
+  async #during<T>(
+    fileId: string,
+    signal: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (this.#work.has(fileId)) throw new ObscuraError('unexpected', undefined, 'busy')
+    const abort = new AbortController()
+    const active = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal
+    const done = run(active)
+      .catch((error) => {
+        throw asObscuraError(active.aborted ? active.reason : error)
+      })
+      .finally(() => this.#work.delete(fileId))
+    this.#work.set(fileId, { abort, done })
+    return done
+  }
+
+  async #stop(fileId: string): Promise<void> {
+    const work = this.#work.get(fileId)
+    work?.abort.abort()
+    await work?.done.catch(() => {})
+  }
+
   async deleteFile(fileId: string): Promise<void> {
-    await this.#api.deleteFile(fileId)
+    await this.#stop(fileId)
+    const { id } = this.#file(fileId).item
+    const entry = this.#local.get(fileId)
+    if (!entry) {
+      await this.#deleteStored(fileId, id)
+    } else {
+      // Its upload may have ended just now, with the answer lost.
+      if (entry.announced && !(await this.#cancelUpload(fileId))) {
+        await this.#deleteStored(fileId, id).catch(ignoreNotFound)
+      }
+      await this.env.outbox.remove(fileId)
+    }
+    const memory = await this.#remember()
+    memory.addDeleted(id)
+    await memory.save()
     this.#forgetFile(fileId)
   }
 
-  /** Gives up an import. A file that is published after all stays. */
-  async cancelImport(fileId: string): Promise<void> {
+  async #deleteStored(fileId: string, recordId: string): Promise<void> {
+    const id = fromBase64Url(recordId)
+    const proof = await sealRecord(this.#vault, id, DELETED_REVISION, new Uint8Array())
+    await this.#api.deleteFile(fileId, toBase64Url(proof))
+  }
+
+  /** False if the server has no such upload, or has it as a finished file. */
+  async #cancelUpload(fileId: string): Promise<boolean> {
     try {
       await this.#api.cancelUpload(fileId)
+      return true
     } catch (error) {
-      if (asObscuraError(error).code !== 'not_found') throw error
+      ignoreNotFound(error)
+      return false
     }
+  }
+
+  /** Gives up an unfinished import. One that the server knows about is left alone. */
+  async cancelImport(fileId: string): Promise<void> {
+    await this.#stop(fileId)
+    const entry = this.#local.get(fileId)
+    // Its encryption may have ended at the last moment.
+    if (entry?.sealed && entry.announced) return
+    if (entry) await this.env.outbox.remove(fileId)
+    else await this.#cancelUpload(fileId)
     this.#forgetFile(fileId)
   }
 
   #forgetFile(fileId: string): void {
     this.#files.delete(fileId)
     this.#sources.delete(fileId)
+    this.#local.delete(fileId)
     void this.#open.get(fileId)?.then((file) => file.close())
     this.#open.delete(fileId)
   }
 
   // ── Import ─────────────────────────────────────────────────────────────────
+  //
+  // Encrypt first: `createImport` notes the file, `seal` writes it to this
+  // device encrypted, and only then does `upload` begin. So no upload ever needs
+  // the original again, and none of it needs a key.
 
-  /** Reserves the upload and returns its id. `transfer` does the rest. */
-  async createImport(source: ImportSource, signal?: AbortSignal): Promise<Item> {
+  /** Notes an import, so that it can be named if it is interrupted. */
+  async createImport(source: ImportSource): Promise<string> {
     const vault = this.#vault
     const fileId = randomBytes(16)
     const recordId = randomBytes(16)
@@ -550,59 +700,48 @@ export class VaultEngine {
       throw new ObscuraError(source.file.size === 0 ? 'source_unreadable' : 'file_too_large')
     }
     const { wrapped } = await createFileKey(vault, fileId, FILE_VERSION, context)
-    const record = describe(source, context, false, wrapped)
+    const nothing = { width: 0, height: 0, durationMs: 0 }
+    const record = describe({ ...source, ...nothing }, context, false, wrapped)
     const file = readRecord(toBase64Url(recordId), record)
-    const sealed = await sealRecord(vault, recordId, PENDING_REVISION, record)
-    await this.#api.createUpload(
-      {
-        id: file.item.fileId,
-        recordId: file.item.id,
-        chunkCount: context.chunkCount,
-        partBytes: context.paddedLength(context.chunkLength(0)) + OVERHEAD,
-        record: toBase64Url(sealed),
-      },
-      signal,
-    )
-    this.#files.set(file.item.fileId, file)
-    this.#sources.set(file.item.fileId, source.file)
-    return file.item
-  }
-
-  /** Supplies the original again after a reload or lock. */
-  attachSource(fileId: string, source: Blob): void {
-    if (source.size !== this.#file(fileId).item.size) throw new ObscuraError('source_changed')
-    this.#sources.set(fileId, source)
+    const entry: OutboxEntry = {
+      vaultId: toBase64Url(vault.vaultId),
+      fileId: file.item.fileId,
+      recordId: file.item.id,
+      addedMs: Date.now(),
+      chunkCount: context.chunkCount,
+      partBytes: context.paddedLength(context.chunkLength(0)) + OVERHEAD,
+      draft: toBase64Url(await sealRecord(vault, recordId, PENDING_REVISION, record)),
+    }
+    await this.env.outbox.add(entry)
+    this.#files.set(entry.fileId, file)
+    this.#local.set(entry.fileId, entry)
+    this.#sources.set(entry.fileId, source)
+    return entry.fileId
   }
 
   /**
-   * Encrypts and uploads whatever the server does not have yet, then publishes.
-   *
-   * Works the same for a new import and a resumed one. Every chunk is encrypted
-   * again; because sealing is deterministic, a chunk that is already stored must
-   * match bit for bit. A mismatch means the chosen file is not the original.
+   * Encrypts the original into the outbox. Needs no network. Can be repeated
+   * after a failure: the same content gives the same bytes, and changed content
+   * can never meet an old nonce.
    */
-  async transfer(fileId: string, details: MediaDetails, signal?: AbortSignal): Promise<Item> {
+  seal(fileId: string, details: MediaDetails, signal?: AbortSignal): Promise<Item> {
+    return this.#during(fileId, signal, (active) => this.#seal(fileId, details, active))
+  }
+
+  async #seal(fileId: string, details: MediaDetails, signal: AbortSignal): Promise<Item> {
     const vault = this.#vault
     const { item, context, wrappedKey } = this.#file(fileId)
+    const entry = this.#local.get(fileId)
     const source = this.#sources.get(fileId)
-    if (!source) throw new ObscuraError('source_unreadable')
-    const id = fromBase64Url(fileId)
-    const keys = await openFileKey(vault, wrappedKey, id, FILE_VERSION, context)
-    let confirmed: Map<number, string>
-    try {
-      confirmed = await this.#api.confirmedChunks(fileId, signal)
-    } catch (error) {
-      if (asObscuraError(error).code !== 'not_found') throw error
-      // No longer pending. An earlier publish may have worked with its answer lost.
-      const { items } = await this.library(signal)
-      const published = items.find((entry) => entry.fileId === fileId)
-      if (!published) throw error
-      this.#sources.delete(fileId)
-      return published
-    }
+    if (!entry || entry.sealed || !source) throw new ObscuraError('source_unreadable')
+    const needed = context.chunkCount * entry.partBytes + THUMBNAIL_MAX_BYTES
+    if ((await this.env.outbox.freeBytes()) < needed) throw new ObscuraError('device_full')
+
+    const keys = await this.#fileKeys(fileId)
     const importer = new core.Importer(context)
     const progress: ImportProgress = {
       type: 'import',
+      phase: 'sealing',
       fileId,
       doneBytes: 0,
       totalBytes: context.originalLength,
@@ -610,95 +749,92 @@ export class VaultEngine {
       skippedChunks: 0,
     }
     this.emit({ ...progress })
-
-    const failure = new AbortController()
-    const active = signal ? AbortSignal.any([signal, failure.signal]) : failure.signal
-    const uploads = new Set<Promise<void>>()
-    const advance = (index: number, kind: 'uploadedChunks' | 'skippedChunks') => {
-      progress[kind]++
-      progress.doneBytes += context.chunkLength(index)
-      this.emit({ ...progress })
+    const parts: SealedPart[] = []
+    const write = async (name: PartName, object: Bytes, checksum: Bytes) => {
+      parts.push({ name, size: object.length, checksum: toBase64Url(checksum) })
+      await this.env.outbox.write(fileId, name, object)
     }
+    // One chunk is written while the next one is encrypted.
+    let writing = Promise.resolve()
+    let manifest: Bytes
     try {
       for (let index = 0; index < context.chunkCount; index++) {
-        while (uploads.size >= UPLOADS_IN_FLIGHT) await Promise.race(uploads)
-        active.throwIfAborted()
-        const chunk = await sealChunk(source, context, keys, importer, index)
-        const existing = confirmed.get(index)
-        if (existing !== undefined) {
-          if (existing !== toBase64Url(chunk.checksum)) throw new ObscuraError('source_changed')
-          advance(index, 'skippedChunks')
-          continue
-        }
-        const size = chunk.object.length
-        this.#gauge.add(size)
-        const upload = this.#api
-          .putPart(fileId, index, chunk.object, chunk.checksum, active)
-          .then(() => advance(index, 'uploadedChunks'))
-          .catch((error: unknown) => {
-            // The server holds other bytes for this chunk: same cause as above.
-            const conflict = error instanceof ObscuraError && error.code === 'conflict'
-            const reason = conflict ? new ObscuraError('source_changed') : error
-            failure.abort(reason)
-            throw reason
-          })
-          .finally(() => {
-            uploads.delete(upload)
-            this.#gauge.add(-size)
-          })
-        upload.catch(() => {})
-        uploads.add(upload)
+        signal.throwIfAborted()
+        const chunk = await sealChunk(source.file, context, keys, importer, index)
+        await writing
+        this.#gauge.add(chunk.object.length)
+        writing = write(index, chunk.object, chunk.checksum).finally(() =>
+          this.#gauge.add(-chunk.object.length),
+        )
+        writing.catch(() => {})
+        progress.doneBytes += context.chunkLength(index)
+        this.emit({ ...progress })
       }
-      await Promise.all(uploads)
-      active.throwIfAborted()
+      await writing
+      signal.throwIfAborted()
+      manifest = importer.finish() as Bytes
     } catch (error) {
-      failure.abort(error)
-      await Promise.allSettled(uploads)
+      await writing.catch(() => {})
       importer.free()
-      throw asObscuraError(signal?.aborted ? signal.reason : error)
+      throw error
     }
 
-    const hasThumbnail = await this.#putThumbnail(fileId, context, keys, details.thumbnail, signal)
-    const manifest = await sealFileObject(
-      keys,
-      context,
-      Kind.Manifest,
-      0,
-      importer.finish() as Bytes,
-    )
-    await this.#api.putPart(fileId, 'manifest', manifest, await sha256(manifest), signal)
+    const thumbnail = padThumbnail(details.thumbnail)
+    if (thumbnail) {
+      const object = await sealFileObject(keys, context, Kind.Thumbnail, 0, thumbnail)
+      await write('thumbnail', object, await sha256(object))
+    }
+    const object = await sealFileObject(keys, context, Kind.Manifest, 0, manifest)
+    await write('manifest', object, await sha256(object))
 
-    const plain = describe({ ...item, ...details }, context, hasThumbnail, wrappedKey, item.parent)
-    const recordId = fromBase64Url(item.id)
-    const sealed = await sealRecord(vault, recordId, PUBLISHED_REVISION, plain)
-    await this.#api.publish(fileId, toBase64Url(sealed), signal)
+    const plain = describe({ ...item, ...details }, context, !!thumbnail, wrappedKey, item.parent)
+    const record = await sealRecord(vault, fromBase64Url(item.id), PUBLISHED_REVISION, plain)
+    signal.throwIfAborted()
+    const complete = { ...entry, sealed: { record: toBase64Url(record), parts } }
+    await this.env.outbox.update(complete)
     const file = readRecord(item.id, plain)
     this.#files.set(fileId, file)
+    this.#local.set(fileId, complete)
     this.#sources.delete(fileId)
-    return file.item
+    return { ...file.item, onlyHere: true }
   }
 
-  async #putThumbnail(
-    fileId: string,
-    context: FileContext,
-    keys: FileKeys,
-    thumbnail: ArrayBuffer | undefined,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    if (!thumbnail || thumbnail.byteLength > THUMBNAIL_MAX_BYTES - OVERHEAD) return false
-    // Zeros after the end of a JPEG are ignored by decoders and hide its length.
-    const step = 16 * 1024
-    const limit = THUMBNAIL_MAX_BYTES - OVERHEAD
-    const frame = new Uint8Array(Math.min(limit, Math.ceil(thumbnail.byteLength / step) * step))
-    frame.set(new Uint8Array(thumbnail))
-    const object = await sealFileObject(keys, context, Kind.Thumbnail, 0, frame)
+  /**
+   * Moves an encrypted import to the server and removes the copy on this device
+   * once the server has all of it. Returns false if another device has deleted
+   * the item in the meantime.
+   */
+  upload(fileId: string, signal?: AbortSignal): Promise<boolean> {
+    return this.#during(fileId, signal, (active) => this.#upload(fileId, active))
+  }
+
+  async #upload(fileId: string, signal: AbortSignal): Promise<boolean> {
+    const { item } = this.#file(fileId)
+    const entry = this.#local.get(fileId)
+    if (!entry?.sealed) throw new ObscuraError('not_found')
+    const report = (progress: UploadProgress) =>
+      this.emit({ type: 'import', phase: 'uploading', fileId, ...progress })
+    const hold = (bytes: number) => this.#gauge.add(bytes)
+    let stored = true
     try {
-      await this.#api.putPart(fileId, 'thumbnail', object, await sha256(object), signal)
+      await upload(this.#api, this.env.outbox, entry, report, hold, signal)
     } catch (error) {
-      // A resumed import may render the thumbnail differently. The first stays.
       if (!(error instanceof ObscuraError && error.code === 'conflict')) throw error
+      // The server knows the item: stored earlier with the answer lost, or
+      // deleted since. It has to show the record that proves one or the other.
+      const record = (await this.#api.records(signal)).find(({ id }) => id === entry.recordId)
+      const state = record && (await this.#openRecord(record.id, record.revision, record.body))
+      if (!state || state === 'invalid') throw error
+      stored = state !== 'deleted'
     }
-    return true
+    const memory = await this.#remember()
+    if (stored) memory.addLive(item)
+    else memory.addDeleted(item.id)
+    await memory.save()
+    await this.env.outbox.remove(fileId)
+    this.#local.delete(fileId)
+    if (!stored) this.#forgetFile(fileId)
+    return stored
   }
 
   // ── Viewing and export ─────────────────────────────────────────────────────
@@ -707,9 +843,17 @@ export class VaultEngine {
     const { context } = this.#file(fileId)
     const [keys, object] = await Promise.all([
       this.#fileKeys(fileId),
-      this.#api.getPart(fileId, 'thumbnail', signal),
+      this.#part(fileId, 'thumbnail', signal),
     ])
     return (await openFileObject(keys, context, Kind.Thumbnail, 0, object)).buffer
+  }
+
+  /** An encrypted part, from this device while it is here, else from the server. */
+  async #part(fileId: string, name: PartName, signal?: AbortSignal): Promise<Bytes> {
+    const local = this.#local.has(fileId)
+      ? await this.env.outbox.read(fileId, name).catch(() => undefined)
+      : undefined
+    return local ?? this.#api.getPart(fileId, name, signal)
   }
 
   #fileKeys(fileId: string): Promise<FileKeys> {
@@ -737,7 +881,7 @@ export class VaultEngine {
     const { context } = this.#file(fileId)
     const [keys, object] = await Promise.all([
       this.#fileKeys(fileId),
-      this.#api.getPart(fileId, 'manifest'),
+      this.#part(fileId, 'manifest'),
     ])
     const plain = await openFileObject(keys, context, Kind.Manifest, 0, object)
     let manifest: Manifest
@@ -750,7 +894,8 @@ export class VaultEngine {
     if (originalLength !== context.originalLength || chunkSize !== context.chunkSize) {
       throw new ObscuraError('integrity')
     }
-    return new OpenFile(fileId, context, manifest, keys, this.#api, this.#gauge)
+    const load = (name: PartName, signal?: AbortSignal) => this.#part(fileId, name, signal)
+    return new OpenFile(fileId, context, manifest, keys, load, this.#gauge)
   }
 
   /** The complete original, verified before it is returned. */
@@ -830,8 +975,27 @@ export class VaultEngine {
   }
 }
 
+function ignoreNotFound(error: unknown): void {
+  if (asObscuraError(error).code !== 'not_found') throw error
+}
+
+const describeUnfinished = (
+  { fileId, name, size }: Item,
+  place: UnfinishedImport['place'],
+): UnfinishedImport => ({ fileId, name, size, place })
+
+/** Zeros after the end of a JPEG are ignored by decoders and hide its length. */
+function padThumbnail(thumbnail: ArrayBuffer | undefined): Bytes | undefined {
+  const limit = THUMBNAIL_MAX_BYTES - OVERHEAD
+  if (!thumbnail || thumbnail.byteLength > limit) return undefined
+  const step = 16 * 1024
+  const frame = new Uint8Array(Math.min(limit, Math.ceil(thumbnail.byteLength / step) * step))
+  frame.set(new Uint8Array(thumbnail))
+  return frame
+}
+
 function describe(
-  source: Omit<ImportSource, 'file' | 'parent' | 'thumbnail'>,
+  source: Omit<ImportSource, 'file'> & Omit<MediaDetails, 'thumbnail'>,
   context: FileContext,
   hasThumbnail: boolean,
   wrappedKey: Uint8Array,
@@ -877,6 +1041,7 @@ function readRecord(id: string, plain: Uint8Array): StoredFile {
         durationMs,
         createdMs: record.createdMs,
         hasThumbnail: record.hasThumbnail,
+        onlyHere: false,
       },
     }
   } finally {

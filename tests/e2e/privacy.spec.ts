@@ -1,5 +1,15 @@
 // Looks for anything readable outside the running app.
-import { chooseFiles, createVault, expect, fixture, PIN, test, tiles, unlock } from './vault'
+import {
+  chooseFiles,
+  createVault,
+  expect,
+  fixture,
+  PIN,
+  settled,
+  test,
+  tiles,
+  unlock,
+} from './vault'
 
 test('nothing readable is sent or stored', async ({ page, context, network }) => {
   const elsewhere: string[] = []
@@ -13,6 +23,7 @@ test('nothing readable is sent or stored', async ({ page, context, network }) =>
   await tiles(page).click()
   await expect(page.getByRole('img', { name: 'sea.jpg' })).toBeVisible()
   await page.goBack()
+  await settled(page)
 
   const words = phrase.split(' ')
   const secrets = ['sea.jpg', 'image/jpeg', PIN, words.slice(0, 3).join(' '), 'JFIF', 'Exif']
@@ -27,7 +38,7 @@ test('nothing readable is sent or stored', async ({ page, context, network }) =>
           : sent.includes(secret)
       expect(found, `${secret} in ${method} ${path}`).toBe(false)
     }
-    expect(path).not.toMatch(/[?&](?!after=|cursor=)/)
+    expect(path).not.toMatch(/[?&](?!after=)/)
   }
   const api = network.exchanges.filter(({ path }) => path.startsWith('/api/'))
   expect(api.length).toBeGreaterThan(8)
@@ -69,6 +80,7 @@ test('nothing readable is sent or stored', async ({ page, context, network }) =>
     }
   })
   expect(stored).toMatchObject({
+    // The outbox leaves with its last import.
     names: ['obscura'],
     extractable: false,
     exported: false,
@@ -101,8 +113,11 @@ test('chunks are refused without a session, and media links die with the lock', 
 }) => {
   await createVault(page)
   await chooseFiles(page, fixture('sea'))
+  await expect(tiles(page)).toHaveCount(1)
+  await settled(page)
   await tiles(page).click()
-  await expect(page.getByRole('img', { name: 'sea.jpg' })).toBeVisible()
+  await page.getByRole('button', { name: 'Save original' }).click()
+  await expect(page.getByText('Identical to the file you imported.')).toBeVisible()
   const paths = network.exchanges
     .filter(({ method, path }) => method === 'GET' && /^\/api\/files\/.+\/parts\//.test(path))
     .map(({ path }) => path)

@@ -22,10 +22,14 @@ const messages: Partial<Record<ErrorCode, string>> = {
     'Too many wrong PINs. This device can no longer open the vault. Use your recovery phrase.',
   integrity:
     'The stored data failed its integrity check. It is damaged or was altered, so it was not opened.',
-  source_changed: 'This is not the same file. Choose the original to continue.',
+  source_changed: 'The file changed while it was read. Choose it again.',
   source_unreadable: 'The file could not be read. Choose it again.',
   file_too_large: 'This file is too large for the vault.',
   storage_full: 'The vault is full. Delete something, then try again.',
+  device_full:
+    'This device has too little free space. An import first needs room for an encrypted copy. Free some up, then try again.',
+  local_copy_damaged:
+    'The encrypted copy on this device is damaged. Delete this item and import the original again.',
   not_found: 'This item is no longer in the vault.',
   conflict: 'The vault changed at the same time. Try again.',
 }

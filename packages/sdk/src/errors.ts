@@ -14,6 +14,10 @@ export type ErrorCode =
   | 'source_unreadable'
   | 'file_too_large'
   | 'unwrap_failed'
+  /** No room for the encrypted copy that an import starts with. */
+  | 'device_full'
+  /** The browser lost or damaged an encrypted copy before it was uploaded. */
+  | 'local_copy_damaged'
   /** Data from the server failed authentication or an integrity check. */
   | 'integrity'
   | 'unexpected'

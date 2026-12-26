@@ -7,6 +7,7 @@ export type Layer =
   | { type: 'export'; fileId: string }
   | { type: 'delete'; fileId: string }
   | { type: 'transfers' }
+  | { type: 'changes' }
   | { type: 'settings' }
   | { type: 'device-test' }
 

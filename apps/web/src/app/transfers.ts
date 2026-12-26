@@ -1,40 +1,58 @@
-// Runs imports one after another and tracks what the user needs to see.
-import { type ImportProgress, type MediaDetails, ObscuraError } from '@obscura/sdk'
+// Imports in two steps. Everything chosen is encrypted onto this device first.
+// After that uploads run on their own: they need neither the original nor the
+// user, and go on after a lock, a crash or a lost connection.
+import { type ImportProgress, type Item, type MediaDetails, ObscuraError } from '@obscura/sdk'
 import { Store } from '../lib/store'
 import { describeMedia, mediaType } from '../media/describe'
 import type { VaultSession } from './vault-session'
 
-export type TransferState = 'waiting' | 'preparing' | 'uploading' | 'paused' | 'failed'
+type Step = 'sealing' | 'uploading'
 
 export interface Transfer {
   key: string
   name: string
-  state: TransferState
-  doneBytes: number
-  totalBytes: number
+  step: Step
+  /** `paused`: goes on by itself, as soon as the server can be reached. */
+  state: 'waiting' | 'running' | 'paused' | 'failed'
+  bytes: number
+  sealedBytes: number
+  uploadedBytes: number
   skippedChunks: number
   uploadedChunks: number
+  sealMs: number
+  uploadMs: number
   error?: ObscuraError
-  /** Known once the server has reserved the upload. */
+  /** Known once the import has been noted on this device. */
   fileId?: string
 }
 
 interface Job {
   key: string
   file: File
-  fileId?: string
+  /** An unfinished import that this one replaces. */
+  replaces?: string
   details?: MediaDetails
 }
+
+const RETRY_MS = 60_000
 
 export class TransferQueue {
   readonly list = new Store<readonly Transfer[]>([])
   /** Bytes of imports that have left the list since it was last empty. */
   readonly finishedBytes = new Store(0)
+  /** The latest upload of each name that ended in this session. */
+  readonly finished = new Map<string, Transfer>()
+  /** Originals, for as long as they are not encrypted. */
   readonly #jobs = new Map<string, Job>()
-  #running: { key: string; abort: AbortController } | undefined
+  readonly #running = new Map<Step, { key: string; abort: AbortController }>()
+  readonly #active = new Set<Step>()
+  readonly #ended = new AbortController()
   #nextKey = 1
+  #retry: ReturnType<typeof setTimeout> | undefined
 
-  constructor(private readonly session: VaultSession) {}
+  constructor(private readonly session: VaultSession) {
+    addEventListener('online', () => this.#unpause(), { signal: this.#ended.signal })
+  }
 
   /** Files that are not photos or videos are returned instead of queued. */
   add(files: Iterable<File>): File[] {
@@ -43,126 +61,215 @@ export class TransferQueue {
       if (mediaType(file)) this.#enqueue(file)
       else refused.push(file)
     }
-    void this.#run()
+    // Asks the browser not to clear the encrypted copies when space runs low.
+    void navigator.storage?.persist?.().catch(() => {})
+    void this.#work('sealing')
     return refused
   }
 
-  /** Continues an import from an earlier session with the file chosen again. */
-  async resume(fileId: string, file: File): Promise<void> {
-    await this.session.vault.attachSource(fileId, file)
-    this.session.library.set((current) => ({
-      ...current,
-      pending: current.pending.filter((entry) => entry.fileId !== fileId),
-    }))
+  /** Starts an unfinished import over. The old one goes once this one is noted. */
+  replace(fileId: string, file: File): void {
     this.#enqueue(file, fileId)
-    void this.#run()
+    void this.#work('sealing')
+  }
+
+  /** Uploads what this device has encrypted, in this or an earlier session. */
+  continueWith(items: Item[]): void {
+    const known = new Set(this.list.get().map(({ fileId }) => fileId))
+    for (const { fileId, name, size } of items) {
+      if (!known.has(fileId)) this.#insert({ name, fileId, step: 'uploading', bytes: size })
+    }
+    void this.#work('uploading')
   }
 
   retry(key: string): void {
-    this.#update(key, { state: 'waiting' })
-    void this.#run()
+    const step = this.#get(key)?.step
+    this.#update(key, { state: 'waiting', error: undefined })
+    if (step) void this.#work(step)
   }
 
+  /** Gives up an import that is not encrypted yet. */
   async cancel(key: string): Promise<void> {
-    if (this.#running?.key === key) this.#running.abort.abort()
-    const fileId = this.#jobs.get(key)?.fileId
+    const entry = this.#get(key)
+    if (entry?.step !== 'sealing') return
     this.#remove(key)
-    if (fileId) await this.session.discard(fileId)
+    if (this.#running.get('sealing')?.key === key) this.#running.get('sealing')?.abort.abort()
+    if (entry.fileId) await this.session.discard(entry.fileId)
   }
 
-  progress({ fileId, ...progress }: ImportProgress): void {
+  /** Called when an item was deleted, which ends its upload. */
+  forget(fileId: string): void {
+    const entry = this.list.get().find((candidate) => candidate.fileId === fileId)
+    if (entry) this.#remove(entry.key)
+    // It may have been the one that the others were waiting behind.
+    void this.#work('uploading')
+  }
+
+  progress({ fileId, phase, doneBytes, totalBytes, ...chunks }: ImportProgress): void {
     this.list.set((list) =>
       list.map((entry) => {
         if (entry.fileId !== fileId) return entry
-        const { doneBytes, skippedChunks, uploadedChunks } = progress
-        return { ...entry, doneBytes, skippedChunks, uploadedChunks }
+        const bytes = totalBytes ? (doneBytes / totalBytes) * entry.bytes : 0
+        return {
+          ...entry,
+          ...chunks,
+          ...(phase === 'sealing' ? { sealedBytes: bytes } : { uploadedBytes: bytes }),
+        }
       }),
     )
   }
 
   dispose(): void {
-    this.#running?.abort.abort()
+    this.#ended.abort()
+    clearTimeout(this.#retry)
+    for (const { abort } of this.#running.values()) abort.abort()
     this.#jobs.clear()
+    this.finished.clear()
     this.list.set([])
   }
 
-  #enqueue(file: File, fileId?: string): void {
+  #enqueue(file: File, replaces?: string): void {
+    const key = this.#insert({ name: file.name, step: 'sealing', bytes: file.size })
+    this.#jobs.set(key, { key, file, ...(replaces ? { replaces } : {}) })
+  }
+
+  #insert(entry: Pick<Transfer, 'name' | 'step' | 'bytes' | 'fileId'>): string {
     const key = String(this.#nextKey++)
-    this.#jobs.set(key, { key, file, ...(fileId ? { fileId } : {}) })
-    const entry: Transfer = {
-      key,
-      name: file.name,
+    const start = {
       state: 'waiting',
-      doneBytes: 0,
-      totalBytes: file.size,
+      uploadedBytes: 0,
       skippedChunks: 0,
       uploadedChunks: 0,
-      ...(fileId ? { fileId } : {}),
-    }
-    this.list.set((list) => [...list, entry])
+    } as const
+    const sealedBytes = entry.step === 'uploading' ? entry.bytes : 0
+    const transfer: Transfer = { ...start, ...entry, key, sealedBytes, sealMs: 0, uploadMs: 0 }
+    this.list.set((list) => [...list, transfer])
+    return key
   }
 
-  async #run(): Promise<void> {
-    if (!this.#running) await this.session.activity.during(() => this.#work())
-  }
-
-  async #work(): Promise<void> {
-    const { vault } = this.session
-    for (;;) {
-      const next = this.list.get().find((entry) => entry.state === 'waiting')
-      const job = next && this.#jobs.get(next.key)
-      if (!job || vault.signal.aborted) break
-      const abort = new AbortController()
-      this.#running = { key: job.key, abort }
-      try {
-        await this.#transfer(job, abort.signal)
-        this.finishedBytes.set((bytes) => bytes + job.file.size)
-        this.#remove(job.key)
-        await this.session.refresh()
-        await this.session.queries.invalidateQueries({ queryKey: ['vault'] })
-      } catch (error) {
-        if (vault.signal.aborted) return
-        if (!abort.signal.aborted) {
-          const reason = error instanceof ObscuraError ? error : new ObscuraError('unexpected')
-          const state =
-            reason.code === 'offline' || reason.code === 'internal' ? 'paused' : 'failed'
-          this.#update(job.key, { state, error: reason })
+  /** Works off one step until nothing is left. Uploads let encryption go first. */
+  async #work(step: Step): Promise<void> {
+    if (this.#active.has(step)) return
+    this.#active.add(step)
+    await this.session.activity.during(async () => {
+      for (;;) {
+        if (step === 'sealing') await this.#noteAll()
+        const next = this.#next(step)
+        if (!next) {
+          this.#active.delete(step)
+          break
         }
-      } finally {
-        this.#running = undefined
+        const proceed = await this.#attempt(next, step)
+        if (!proceed) {
+          this.#active.delete(step)
+          break
+        }
       }
-    }
+    })
+    if (step === 'sealing' && !this.#ended.signal.aborted) void this.#work('uploading')
   }
 
-  async #transfer(job: Job, signal: AbortSignal): Promise<void> {
-    const { vault } = this.session
-    const { file, key } = job
-    this.#update(key, { state: 'preparing' })
-    job.details ??= await describeMedia(file, vault)
-    if (!job.fileId) {
-      const item = await vault.createImport(
-        {
-          ...job.details,
+  #next(step: Step): Transfer | undefined {
+    if (this.#ended.signal.aborted) return undefined
+    const waiting = this.list.get().filter((entry) => entry.state === 'waiting')
+    if (step === 'uploading' && waiting.some((entry) => entry.step === 'sealing')) return undefined
+    return waiting.find((entry) => entry.step === step)
+  }
+
+  /** Writes down what was chosen, so that a lock in between can name the rest. */
+  async #noteAll(): Promise<void> {
+    for (;;) {
+      const entry = this.list
+        .get()
+        .find((candidate) => this.#jobs.has(candidate.key) && !candidate.fileId && !candidate.error)
+      const job = entry && this.#jobs.get(entry.key)
+      if (!job || this.#ended.signal.aborted) return
+      const { file, key, replaces } = job
+      try {
+        const fileId = await this.session.vault.createImport({
           file,
           name: file.name,
           mime: mediaType(file) ?? file.type,
           createdMs: file.lastModified || Date.now(),
-        },
-        signal,
-      )
-      job.fileId = item.fileId
-      if (signal.aborted) {
-        await this.session.discard(item.fileId)
-        signal.throwIfAborted()
+        })
+        // Cancelled while it was being noted.
+        if (!this.#get(key)) await this.session.discard(fileId)
+        this.#update(key, { fileId })
+        if (replaces) await this.session.discard(replaces)
+      } catch (error) {
+        this.#update(key, { state: 'failed', error: asError(error) })
       }
     }
-    this.#update(key, { state: 'uploading', fileId: job.fileId })
-    await vault.transfer(job.fileId, job.details, signal)
   }
 
-  #update(key: string, change: Partial<Transfer>): void {
+  /** Returns false when the server is out of reach and trying more is no use. */
+  async #attempt({ key, fileId }: Transfer, step: Step): Promise<boolean> {
+    const abort = new AbortController()
+    this.#running.set(step, { key, abort })
+    this.#update(key, { state: 'running', error: undefined })
+    try {
+      if (!fileId) throw new ObscuraError('unexpected')
+      if (step === 'sealing') await this.#seal(key, fileId, abort.signal)
+      else await this.#upload(key, fileId, abort.signal)
+      return true
+    } catch (error) {
+      if (this.#ended.signal.aborted) return false
+      const reason = asError(error)
+      if (abort.signal.aborted || !this.#get(key)) return true
+      const unreachable = reason.code === 'offline' || reason.code === 'internal'
+      this.#update(key, { state: unreachable ? 'paused' : 'failed', error: reason })
+      if (unreachable) {
+        clearTimeout(this.#retry)
+        this.#retry = setTimeout(() => this.#unpause(), RETRY_MS)
+      }
+      return !unreachable
+    } finally {
+      this.#running.delete(step)
+    }
+  }
+
+  async #seal(key: string, fileId: string, signal: AbortSignal): Promise<void> {
+    const job = this.#jobs.get(key)
+    if (!job) return
+    const { vault } = this.session
+    job.details ??= await describeMedia(job.file, vault)
+    signal.throwIfAborted()
+    const startedAt = performance.now()
+    const item = await vault.seal(fileId, job.details, signal)
+    // Cancelled at the last moment. `cancel` removes what was encrypted.
+    if (!this.#get(key)) return
+    this.#jobs.delete(key)
+    this.session.addItem(item)
+    const sealMs = performance.now() - startedAt
+    this.#update(key, { step: 'uploading', state: 'waiting', sealedBytes: item.size, sealMs })
+  }
+
+  async #upload(key: string, fileId: string, signal: AbortSignal): Promise<void> {
+    const startedAt = performance.now()
+    const stored = await this.session.vault.upload(fileId, signal)
+    const entry = this.#get(key)
+    if (entry) {
+      this.finished.set(entry.name, { ...entry, uploadMs: performance.now() - startedAt })
+      this.finishedBytes.set((bytes) => bytes + entry.bytes)
+    }
+    this.#remove(key)
+    if (stored) this.session.markStored(fileId)
+    else this.session.dropItem(fileId)
+    void this.session.queries.invalidateQueries({ queryKey: ['vault'] })
+  }
+
+  #unpause(): void {
+    for (const entry of this.list.get()) if (entry.state === 'paused') this.retry(entry.key)
+    void this.#work('uploading')
+  }
+
+  #get(key: string): Transfer | undefined {
+    return this.list.get().find((entry) => entry.key === key)
+  }
+
+  #update(key: string, change: { [K in keyof Transfer]?: Transfer[K] | undefined }): void {
     this.list.set((list) =>
-      list.map((entry) => (entry.key === key ? { ...entry, ...change } : entry)),
+      list.map((entry) => (entry.key === key ? ({ ...entry, ...change } as Transfer) : entry)),
     )
   }
 
@@ -172,3 +279,6 @@ export class TransferQueue {
     if (!this.list.get().length) this.finishedBytes.set(0)
   }
 }
+
+const asError = (error: unknown) =>
+  error instanceof ObscuraError ? error : new ObscuraError('unexpected')

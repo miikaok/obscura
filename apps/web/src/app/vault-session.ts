@@ -1,18 +1,15 @@
 // Everything the page holds while the vault is open. Created on unlock, thrown
 // away on lock. Decrypted names and media stay in here; the query cache only
 // ever sees counts and flags.
-import type { ExportResult, Item, PendingImport, Vault } from '@obscura/sdk'
+import type { ExportResult, Item, Library, Vault } from '@obscura/sdk'
 import { QueryClient } from '@tanstack/react-query'
 import { createContext, use } from 'react'
 import { Store } from '../lib/store'
 import { Activity } from './activity'
 import { TransferQueue } from './transfers'
 
-export interface LibraryState {
-  items: Item[]
-  pending: PendingImport[]
-  damaged: number
-}
+const nothing: Library = { items: [], unfinished: [], damaged: 0, missing: [], returned: [] }
+const byDate = (a: Item, b: Item) => b.createdMs - a.createdMs
 
 export class VaultSession {
   readonly queries = new QueryClient({
@@ -21,7 +18,7 @@ export class VaultSession {
       mutations: { retry: false },
     },
   })
-  readonly library = new Store<LibraryState>({ items: [], pending: [], damaged: 0 })
+  readonly library = new Store<Library>(nothing)
   /** Object URLs of decrypted thumbnails, by file. */
   readonly thumbnails = new Store<ReadonlyMap<string, string>>(new Map())
   readonly transfers: TransferQueue
@@ -37,12 +34,52 @@ export class VaultSession {
 
   refresh = (): Promise<void> => this.queries.invalidateQueries({ queryKey: ['library'] })
 
-  async loadLibrary(signal: AbortSignal): Promise<{ items: number; pending: number }> {
-    const { items, pending, damaged } = await this.vault.library(signal)
+  async loadLibrary(signal: AbortSignal): Promise<'ready'> {
+    const library = await this.vault.library(signal)
     this.vault.signal.throwIfAborted()
-    items.sort((a, b) => b.createdMs - a.createdMs)
-    this.library.set({ items, pending, damaged })
-    return { items: items.length, pending: pending.length }
+    library.items.sort(byDate)
+    this.library.set(library)
+    this.transfers.continueWith(library.items.filter((item) => item.onlyHere))
+    return 'ready'
+  }
+
+  /** An item that was just encrypted. It is ready to use before its upload. */
+  addItem(item: Item): void {
+    this.library.set((current) => ({
+      ...current,
+      items: [...current.items.filter(({ fileId }) => fileId !== item.fileId), item].sort(byDate),
+      unfinished: current.unfinished.filter(({ fileId }) => fileId !== item.fileId),
+    }))
+  }
+
+  markStored(fileId: string): void {
+    this.library.set((current) => ({
+      ...current,
+      items: current.items.map((item) =>
+        item.fileId === fileId ? { ...item, onlyHere: false } : item,
+      ),
+    }))
+  }
+
+  /** Takes an item that no longer exists off the screen. */
+  dropItem(fileId: string): void {
+    this.library.set((current) => ({
+      ...current,
+      items: current.items.filter((item) => item.fileId !== fileId),
+    }))
+    const url = this.thumbnails.get().get(fileId)
+    if (!url) return
+    this.vault.revokeUrl(url)
+    this.thumbnails.set((current) => {
+      const next = new Map(current)
+      next.delete(fileId)
+      return next
+    })
+  }
+
+  async acceptChanges(): Promise<void> {
+    await this.vault.acceptChanges()
+    await this.refresh()
   }
 
   async loadThumbnail(fileId: string, signal: AbortSignal): Promise<'ready'> {
@@ -54,32 +91,20 @@ export class VaultSession {
     return 'ready'
   }
 
-  /** Gives up an import. If it was published after all, it stays and appears. */
+  /** Gives up an unfinished import. */
   async discard(fileId: string): Promise<void> {
     await this.vault.cancelImport(fileId)
     this.library.set((current) => ({
       ...current,
-      pending: current.pending.filter((item) => item.fileId !== fileId),
+      unfinished: current.unfinished.filter((item) => item.fileId !== fileId),
     }))
-    await this.refresh()
     await this.queries.invalidateQueries({ queryKey: ['vault'] })
   }
 
   async remove(fileId: string): Promise<void> {
     await this.vault.delete(fileId)
-    this.library.set((current) => ({
-      ...current,
-      items: current.items.filter((item) => item.fileId !== fileId),
-    }))
-    const url = this.thumbnails.get().get(fileId)
-    if (url) {
-      this.vault.revokeUrl(url)
-      this.thumbnails.set((current) => {
-        const next = new Map(current)
-        next.delete(fileId)
-        return next
-      })
-    }
+    this.transfers.forget(fileId)
+    this.dropItem(fileId)
     await this.queries.invalidateQueries({ queryKey: ['vault'] })
   }
 
@@ -106,7 +131,7 @@ export class VaultSession {
     this.transfers.dispose()
     this.queries.cancelQueries()
     this.queries.clear()
-    this.library.set({ items: [], pending: [], damaged: 0 })
+    this.library.set(nothing)
     this.thumbnails.set(new Map())
   }
 }

@@ -77,8 +77,8 @@ export interface RecordEntry {
   id: Base64Url
   revision: number
   seq: number
-  /** Null when the item was deleted. */
-  body: Base64Url | null
+  /** Revision 1 describes the item. Revision 2 is empty: proof of a deletion. */
+  body: Base64Url
 }
 
 export interface RecordsResponse {
@@ -93,7 +93,7 @@ export interface CreateUploadRequest {
   chunkCount: number
   /** Size of the largest encrypted chunk. */
   partBytes: number
-  /** Encrypted record, so an interrupted import can be recognized later. */
+  /** Encrypted record, so an unfinished import can be recognized later. */
   record: Base64Url
 }
 
@@ -104,13 +104,22 @@ export interface PendingUpload {
   record: Base64Url
 }
 
-export interface ConfirmedChunksResponse {
-  /** `[index, SHA-256 of the stored object]` pairs. */
-  chunks: [number, Base64Url][]
-  cursor: string | null
+/** A chunk by its index, or one of the two other objects of a file. */
+export type PartName = number | 'manifest' | 'thumbnail'
+
+export interface ConfirmedPartsResponse {
+  /** `[part name, SHA-256 of the stored object]` pairs. */
+  parts: [string, Base64Url][]
+  /** Pass as `after` to continue; null when complete. */
+  next: string | null
 }
 
 export interface PublishRequest {
+  record: Base64Url
+}
+
+export interface DeleteRequest {
+  /** The empty record that proves the deletion to every device. */
   record: Base64Url
 }
 

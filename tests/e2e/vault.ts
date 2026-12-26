@@ -172,6 +172,18 @@ export const chooseFiles = (page: Page, files: Files) =>
 
 export const tiles = (page: Page) => page.getByRole('button', { name: /^(Photo|Video), / })
 
+/** Waits until everything that was imported is on the server. */
+export async function settled(page: Page): Promise<void> {
+  await expect(page.getByRole('button', { name: /not uploaded yet$/ })).toHaveCount(0)
+  await expect(page.getByText(/^(Encrypting|Uploading) \d+/)).toBeHidden()
+}
+
+/** Holds back the encryption of photos: the step before it never ends. */
+export const holdEncryption = (page: Page) =>
+  page.evaluate(() => {
+    window.createImageBitmap = () => new Promise(() => {})
+  })
+
 /** Hides the page as iOS does when the user leaves the app. */
 export async function setHidden(page: Page, hidden: boolean): Promise<void> {
   await page.evaluate((value) => {

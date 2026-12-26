@@ -1,6 +1,9 @@
-// What this browser keeps between visits: one enrollment. None of it is
-// plaintext vault data, and all of it together cannot open the vault.
+// What this browser keeps between visits: one enrollment and an encrypted
+// memory of the vault. None of it is plaintext vault data, and all of it
+// together cannot open the vault.
 import type { Bytes } from './bytes'
+import { type Schema, transact } from './database'
+import type { MemoryStore } from './memory'
 
 export interface KdfParams {
   memoryKib: number
@@ -35,44 +38,32 @@ export interface EnrollmentStore {
   clear(): Promise<void>
 }
 
-const DATABASE = 'obscura'
-const STORE = 'enrollment'
+const SCHEMA: Schema = { name: 'obscura', version: 2, stores: ['enrollment', 'memory'] }
 const KEY = 'current'
 
 export const indexedDbStore: EnrollmentStore = {
   load: async () => {
-    const stored: Enrollment | undefined = await withStore('readonly', (store) => store.get(KEY))
+    const stored = await transact<Enrollment | undefined>(
+      SCHEMA,
+      'enrollment',
+      'readonly',
+      (store) => store.get(KEY),
+    )
     // An older draft would only burn PIN attempts. The recovery phrase works.
     return stored?.schema === 2 ? stored : undefined
   },
   save: async (enrollment) => {
-    await withStore('readwrite', (store) => store.put(enrollment, KEY))
+    await transact(SCHEMA, 'enrollment', 'readwrite', (store) => store.put(enrollment, KEY))
   },
   clear: async () => {
-    await withStore('readwrite', (store) => store.delete(KEY))
+    await transact(SCHEMA, 'enrollment', 'readwrite', (store) => store.delete(KEY))
   },
 }
 
-async function withStore<T>(
-  mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => IDBRequest<T>,
-): Promise<T> {
-  const database = await new Promise<IDBDatabase>((resolve, reject) => {
-    const open = indexedDB.open(DATABASE, 1)
-    open.onupgradeneeded = () => open.result.createObjectStore(STORE)
-    open.onsuccess = () => resolve(open.result)
-    open.onerror = () => reject(open.error)
-    open.onblocked = () => reject(new DOMException('Database is blocked', 'InvalidStateError'))
-  })
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const transaction = database.transaction(STORE, mode, { durability: 'strict' })
-      const request = run(transaction.objectStore(STORE))
-      transaction.oncomplete = () => resolve(request.result)
-      transaction.onabort = () => reject(transaction.error)
-      transaction.onerror = () => reject(transaction.error)
-    })
-  } finally {
-    database.close()
-  }
+export const indexedDbMemory: MemoryStore = {
+  load: (vaultId) =>
+    transact<Bytes | undefined>(SCHEMA, 'memory', 'readonly', (store) => store.get(vaultId)),
+  save: async (vaultId, memory) => {
+    await transact(SCHEMA, 'memory', 'readwrite', (store) => store.put(memory, vaultId))
+  },
 }

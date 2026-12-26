@@ -1,5 +1,6 @@
 // A simulated iPhone: real engine, real API, software passkey, in-memory store.
 import { argon2Sync, randomBytes } from 'node:crypto'
+import { expect } from 'vitest'
 import { type Api, ORIGIN, SETUP_CODE } from '../../../apps/api/tests/harness'
 import {
   createSoftAuthenticator,
@@ -7,6 +8,10 @@ import {
 } from '../../../tests/support/authenticator'
 import { type Bytes, toBase64Url } from '../src/bytes'
 import { type EngineEvent, type EnrollmentOffer, VaultEngine } from '../src/engine'
+import { ObscuraError } from '../src/errors'
+import type { MemoryStore } from '../src/memory'
+import type { Outbox, OutboxEntry } from '../src/outbox'
+import type { PartName } from '../src/protocol'
 import type { Enrollment, EnrollmentStore } from '../src/store'
 
 export const CHUNK = 64 * 1024
@@ -36,8 +41,38 @@ export const cheapPinKey = (pin: Uint8Array, salt: Uint8Array): Bytes =>
     }),
   )
 
+/** Like the browser's outbox, including that entries are copies. */
+export class FakeOutbox implements Outbox {
+  readonly list = new Map<string, OutboxEntry>()
+  readonly parts = new Map<string, Bytes>()
+  free = Number.POSITIVE_INFINITY
+
+  entries = async () => [...this.list.values()].map((entry) => structuredClone(entry))
+  add = async (entry: OutboxEntry) => {
+    this.list.set(entry.fileId, structuredClone(entry))
+  }
+  update = async (entry: OutboxEntry) => {
+    if (!this.list.has(entry.fileId)) throw new ObscuraError('not_found')
+    await this.add(entry)
+  }
+  remove = async (fileId: string) => {
+    this.list.delete(fileId)
+    for (const key of [...this.parts.keys()]) {
+      if (key.startsWith(`${fileId}/`)) this.parts.delete(key)
+    }
+  }
+  write = async (fileId: string, name: PartName, part: Bytes) => {
+    if (this.list.has(fileId)) this.parts.set(`${fileId}/${name}`, part.slice())
+  }
+  read = async (fileId: string, name: PartName) => this.parts.get(`${fileId}/${name}`)?.slice()
+  freeBytes = async () => this.free
+}
+
 export class Device {
   stored: Enrollment | undefined
+  memory: Bytes | undefined
+  memoryFails = false
+  readonly outbox = new FakeOutbox()
   readonly traffic: Exchange[] = []
   readonly events: EngineEvent[] = []
   intercept: Interceptor = (_, forward) => forward()
@@ -60,11 +95,23 @@ export class Device {
     },
   }
 
+  #memory: MemoryStore = {
+    load: async () => {
+      if (this.memoryFails) throw new DOMException('Connection lost', 'UnknownError')
+      return this.memory
+    },
+    save: async (_, memory) => {
+      this.memory = memory
+    },
+  }
+
   #newEngine(): VaultEngine {
     return new VaultEngine(
       {
         fetch: (url, init) => this.#fetch(url, init),
         store: this.#store,
+        memory: this.#memory,
+        outbox: this.outbox,
         // OpenSSL instead of the WASM core, and cheap: these tests are not about cost.
         stretchPin: async (pin, salt) => cheapPinKey(pin, salt),
         delay: async () => {},
@@ -157,7 +204,7 @@ export class Device {
     await this.#enroll(await this.engine.beginRecover(phrase), pin, revokeOthers)
   }
 
-  /** Terminating the worker loses everything but the stored enrollment. */
+  /** Terminating the worker loses everything but what the browser stores. */
   lock(): void {
     this.engine = this.#newEngine()
   }
@@ -175,15 +222,18 @@ export class Device {
     mime = 'image/heic',
     signal?: AbortSignal,
   ) {
-    const media = { width: WIDTH, height: 3024, durationMs: 0 }
+    const item = await this.seal(data, name, mime)
+    expect(await this.engine.upload(item.fileId, signal)).toBe(true)
+    return item
+  }
+
+  /** The first half of an import: encrypted, but only on this device. */
+  async seal(data: Uint8Array, name = 'IMG_0001.HEIC', mime = 'image/heic') {
     const file = new Blob([data as Bytes], { type: mime })
-    const source = { file, name, mime, createdMs: 1_766_000_000_000, ...media }
-    const { fileId } = await this.engine.createImport(source)
-    return this.engine.transfer(
-      fileId,
-      { ...media, thumbnail: Uint8Array.from(THUMBNAIL).buffer },
-      signal,
-    )
+    const source = { file, name, mime, createdMs: 1_766_000_000_000 }
+    const thumbnail = Uint8Array.from(THUMBNAIL).buffer
+    const details = { width: WIDTH, height: 3024, durationMs: 0, thumbnail }
+    return this.engine.seal(await this.engine.createImport(source), details)
   }
 
   async read(fileId: string): Promise<Buffer> {

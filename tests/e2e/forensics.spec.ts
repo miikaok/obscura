@@ -25,6 +25,7 @@ import {
   fixture,
   installPasskeys,
   PIN,
+  settled,
   test,
   tiles,
   unlock,
@@ -178,6 +179,8 @@ test('a search of memory, disk and server finds none of it', async ({
     await installPasskeys(page, context, browserName)
     const planted = Object.entries(kinds).map(([kind, name]) => plant(source, kind, name))
     const phrase = await createVault(page)
+    // Most of them stay on this device, encrypted and waiting for their upload.
+    network.holdAfter(2)
     await chooseFiles(
       page,
       planted.map(({ path }) => path),
@@ -200,7 +203,16 @@ test('a search of memory, disk and server finds none of it', async ({
     evidence.set('recovery phrase', Buffer.from(words.slice(0, 4).join(' ')))
     evidence.set('recovery words', Buffer.from(words.slice(0, 4).join('","')))
 
-    await test.step('disk, while the vault is open', () => {
+    await test.step('disk, while uploads wait on this device', async () => {
+      await expect(page.getByRole('button', { name: /not uploaded yet$/ })).not.toHaveCount(0)
+      expect(search(profile, evidence)).toEqual([])
+      const waiting = network.chunkUploads.at(-1)?.body.subarray(100, 132) as Buffer
+      // Proves that the encrypted copies are where the search looks.
+      expect(search(profile, new Map([['ciphertext', waiting]])).length).toBeGreaterThan(0)
+    })
+    await test.step('disk, while the vault is open', async () => {
+      network.release()
+      await settled(page)
       expect(search(profile, evidence)).toEqual([])
     })
 

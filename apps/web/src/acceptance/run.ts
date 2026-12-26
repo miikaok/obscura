@@ -141,16 +141,21 @@ export async function startTest(session: VaultSession, loops: number): Promise<v
 
   await step('interrupt', async () => {
     const file = await loadFilm(variant)
+    let sealSeconds = 0
     session.transfers.add([file])
     await until(session, () => {
       const entry = session.transfers.list.get().find(({ name }) => name === file.name)
       if (entry?.error) throw entry.error
-      return !entry || entry.doneBytes / entry.totalBytes >= LOCK_AT
+      if (entry?.sealMs) sealSeconds = entry.sealMs / 1000
+      return !entry || entry.uploadedBytes / entry.bytes >= LOCK_AT
+    })
+    const result = check(true, `Encrypted, then locked at ${LOCK_AT * 100}% of the upload.`, {
+      encryptedMegabytesPerSecond: round(variant.size / 1e6 / sealSeconds),
     })
     // Saved before locking, because nothing in this function runs afterwards.
-    set('interrupt', check(true, `Locked at ${LOCK_AT * 100}% with chunks in flight.`))
+    set('interrupt', result)
     lock('manual')
-    return check(true, `Locked at ${LOCK_AT * 100}% with chunks in flight.`)
+    return result
   })
 }
 
@@ -159,31 +164,26 @@ export async function continueTest(session: VaultSession, video: HTMLVideoElemen
   const { vault } = session
 
   await step('resume', async () => {
-    await session.refresh()
     const name = filmName(variant)
-    const pending = session.library.get().pending.find((entry) => entry.name === name)
-    if (!pending) return check(false, 'The interrupted import is missing.')
-    let last = { uploadedChunks: 0, skippedChunks: 0 }
-    const unsubscribe = session.transfers.list.subscribe(() => {
-      const entry = session.transfers.list.get().find(({ fileId }) => fileId === pending.fileId)
-      if (entry) last = entry
-    })
+    const { transfers } = session
     const stalls = watchFrames()
-    const startedAt = performance.now()
-    await session.transfers.resume(pending.fileId, await loadFilm(variant))
+    await session.refresh()
+    if (!itemNamed(session, name)) return check(false, 'The interrupted import is missing.')
+    // Nobody chooses the film again: the upload goes on by itself.
     await finished(session, name)
-    unsubscribe()
-    const seconds = elapsed(startedAt) / 1000
+    const upload = transfers.finished.get(name)
+    if (!upload) return check(false, 'The upload did not go on after the unlock.')
+    const { uploadedChunks, skippedChunks, uploadMs } = upload
+    const chunks = uploadedChunks + skippedChunks
     const { peakBufferedBytes } = await vault.stats()
-    const { uploadedChunks, skippedChunks } = last
     return check(
-      skippedChunks > 0 && skippedChunks >= pending.confirmedChunks,
-      `${skippedChunks} of ${pending.chunkCount} chunks were already stored and not sent again.`,
+      skippedChunks > 0 && uploadedChunks > 0,
+      `Went on by itself. ${skippedChunks} of ${chunks} chunks were not sent again.`,
       {
         skippedChunks,
         uploadedChunks,
-        seconds: round(seconds),
-        megabytesPerSecond: round(variant.size / 1e6 / seconds),
+        seconds: round(uploadMs / 1000),
+        megabytesPerSecond: round((variant.size * uploadedChunks) / chunks / 1000 / uploadMs),
         peakPipelineMegabytes: round(peakBufferedBytes / 1e6),
         ...stalls(),
       },
@@ -238,9 +238,9 @@ export async function runBenchmark(session: VaultSession): Promise<void> {
 
 export async function removeTestMedia(session: VaultSession): Promise<void> {
   const names = new Set([PHOTO_NAME, ...expected.film.variants.map(filmName)])
-  const { items, pending } = session.library.get()
+  const { items, unfinished } = session.library.get()
   for (const { name, fileId } of items) if (names.has(name)) await session.remove(fileId)
-  for (const { name, fileId } of pending) if (names.has(name)) await session.discard(fileId)
+  for (const { name, fileId } of unfinished) if (names.has(name)) await session.discard(fileId)
 }
 
 // ── Playback ─────────────────────────────────────────────────────────────────

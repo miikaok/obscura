@@ -7,7 +7,7 @@
 
 **A private photo and video vault for one person, built for iPhone Safari and the Home Screen.**
 
-Obscura encrypts photos and videos on your device and stores them in your own Cloudflare account. The server holds only ciphertext, and opening the vault takes your PIN, your passkey and the enrolled browser together, or your recovery phrase.
+Obscura encrypts photos and videos on your device first, and only then uploads them: to your own Cloudflare account, or to any S3-compatible bucket you choose. The server holds only ciphertext, and opening the vault takes your PIN, your passkey and the enrolled browser together, or your recovery phrase.
 
 **[Architecture](docs/architecture.md)** · [Cryptography](docs/cryptography.md) · [File format](docs/format.md) · [Threat model](docs/threat-model.md)
 
@@ -18,7 +18,7 @@ Obscura encrypts photos and videos on your device and stores them in your own Cl
   <img src="docs/screens/webkit/17-locked.png" width="24%" alt="Lock screen with a PIN keypad below a dark moon">
   <img src="docs/screens/webkit/11-library.png" width="24%" alt="Library with photo and video thumbnails">
   <img src="docs/screens/webkit/12-viewer.png" width="24%" alt="A photo in the viewer">
-  <img src="docs/screens/webkit/x03-video.png" width="24%" alt="A film with its timeline">
+  <img src="docs/screens/webkit/x05-video.png" width="24%" alt="A film with its timeline">
 </p>
 
 All media in this repository is synthetic. There are also [recordings](docs/recordings) of the whole flow.
@@ -27,10 +27,12 @@ All media in this repository is synthetic. There are also [recordings](docs/reco
 
 | Area | Covered |
 | --- | --- |
-| **Import** | Photos and videos of any size up to the storage cap. Interrupted uploads resume without sending finished chunks again |
+| **Encrypt first** | An import is encrypted onto the device before anything is sent. It can be viewed at once, also offline |
+| **Upload** | Goes on by itself after a lock, a crash or a lost connection, without the original and without any key |
 | **Viewing** | Pinch to zoom, looping films, scrubbing that gets finer the higher you drag, fullscreen and a screen lock |
 | **Seeking** | Only the 4 MiB chunks a moment needs are fetched and decrypted, so large films stay light on memory |
 | **Export** | Originals come back byte for byte, checked with SHA-256 |
+| **Tamper check** | The app notices when the server hides a file or brings back a deleted one |
 | **Locking** | On leaving the app, after two minutes without a touch, or by hand |
 | **Recovery** | 24 words restore the vault on a new device and can lock out a lost one |
 
@@ -38,7 +40,7 @@ Folders, renaming, moving and multi-select are not built yet. Other file types a
 
 ## Why Obscura
 
-- **Your storage, your keys.** A copy of the database and the bucket is not enough to open the vault, or to test PINs offline.
+- **Your storage, your keys.** A copy of the database and the bucket is not enough to open the vault, or to test PINs offline. The bucket alone holds nothing that a password protects: every file has its own random 256-bit key, which is never stored there.
 - **Nothing readable on disk.** Media, thumbnails and names are decrypted in memory only and dropped when the vault locks.
 - **No home-made ciphers.** AES-256-GCM, HKDF and HMAC come from Web Crypto, Argon2id from RustCrypto. How they are combined is [documented](docs/cryptography.md), with [test vectors](vectors/obs-v1.json).
 - **No trackers.** No analytics, no third-party code at run time, and a strict Content Security Policy.
@@ -47,7 +49,7 @@ Folders, renaming, moving and multi-select are not built yet. Other file types a
 
 ## Get started
 
-You need Node 22 or later and [rustup](https://rustup.rs), which reads the compiler version from the repository.
+You need Node 22.18 or later and [rustup](https://rustup.rs), which reads the compiler version from the repository.
 
 ```bash
 git clone https://github.com/miikaok/obscura.git && cd obscura
@@ -61,6 +63,7 @@ Open <http://localhost:8787> and create a vault with the setup code `local-setup
 | I want to | Go to |
 | --- | --- |
 | Run my own vault on Cloudflare | [Deploying](docs/deploying.md) |
+| Keep the files at another provider | [Your own bucket](docs/deploying.md#your-own-bucket) |
 | Know what it costs | [Costs](docs/deploying.md#costs) |
 | Get back in after losing a phone or PIN | [Recovery](docs/deploying.md#recovery) |
 | Test it on an iPhone | [iPhone test](docs/testing.md#iphone-test) |

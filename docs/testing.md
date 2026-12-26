@@ -5,9 +5,9 @@
 | Suite | Tests | Covers |
 | --- | --- | --- |
 | `test:core` | 20 | Format, limits, hostile input, Argon2id against the reference, vectors by RustCrypto |
-| `test:sdk` | 34 | Round trips, interruptions, tampering, every unlock factor, recovery, ranges, bounded memory. Real API with local D1 and R2 |
-| `test:api` | 35 | Sessions, PIN limits, ownership, races, storage cap, cleanup |
-| `test:e2e` | 28 in each engine, 8 on a small screen | Whole app: locking, restored pages, crash and network loss, viewer, accessibility, search for plaintext |
+| `test:sdk` | 54 | Round trips, encrypting first, interruptions, tampering, rollback by the server, every unlock factor, recovery, ranges, bounded memory. Real API with local D1 and R2 |
+| `test:api` | 63 | Sessions, PIN limits, ownership, races, storage cap, cleanup. Everything about storage runs twice, on R2 and on a simulated S3 provider that checks signatures |
+| `test:e2e` | 31 in each engine, 9 on a small screen | Whole app: locking, restored pages, crash and network loss, viewer, accessibility, search for plaintext |
 | `large` (`OBSCURA_LARGE=1`) | 1 | A 1 GB film: bounded memory, exact saved copy |
 | `live` (`OBSCURA_LIVE=1`) | 1 | The round trip against the real deployment |
 
@@ -18,22 +18,27 @@ switching differ. In WebKit a software passkey stands in for iCloud Keychain.
 `scripts/e2e-webkit.sh` runs WebKit in Docker. Pictures of every screen are in
 [`docs/screens`](screens), recordings in [`docs/recordings`](recordings). All media is synthetic.
 
+The whole app also ran in Chromium against two real S3 servers over HTTPS, MinIO and SeaweedFS, without
+R2: 10 of 10 tests on each. All 54 objects they held were sealed, and none looked like anything but
+random bytes. To see whether the tests notice mistakes, we broke the new code in 24 ways. They caught
+all but one, which only a browser can show and now has a browser test.
+
 ## Round trip
 
-Import a photo and a film, lock at 35%, unlock, resume, seek 12 times, export both, compare SHA-256.
-All steps passed in these four runs.
+Import a photo and a film, lock at 35% of the upload, unlock, let it go on by itself, seek 12 times,
+export both, compare SHA-256. All steps passed in these runs.
 
-| | 1 GB, local, Chromium | 1 GB, local, WebKit | 72 MB, Cloudflare, Chromium | 72 MB, Cloudflare, WebKit |
-| --- | --- | --- | --- | --- |
-| Chunks not sent again | 86 of 240 | 87 of 240 | 7 of 18 | 6 of 18 |
-| First frame | 141 ms | 125 ms | 712 ms | 700 ms |
-| Median seek | 77 ms | 78 ms | 460 ms | 43 ms |
-| Decrypted data held at most | 29.4 MB | 29.4 MB | 29.4 MB | 29.4 MB |
-| Longest UI stall | 83 ms | 1,038 ms | 33 ms | 130 ms |
+| | 1 GB, local, Chromium | 1 GB, local, WebKit |
+| --- | --- | --- |
+| Encrypting onto the device | 244 MB/s | 167 MB/s |
+| Chunks not sent again | 84 of 240 | 87 of 240 |
+| First frame | 129 ms | 133 ms |
+| Median seek | 116 ms | 109 ms |
+| Decrypted data held at most | 29.4 MB | 29.4 MB |
+| Longest UI stall | 17 ms | 58 ms |
 
-The WebKit stall was measured while three test jobs shared the machine, and has to be watched on the
-iPhone. WebKit for Linux also cannot open a 1 GB file from the picker in a `<video>`, so that film got
-no thumbnail. It was stored, played and exported correctly.
+WebKit for Linux cannot open a 1 GB file from the picker in a `<video>`, so that film got no thumbnail.
+It was stored, played and exported correctly.
 
 ## Benchmarks
 
@@ -64,7 +69,10 @@ the recovery phrase.
 - [ ] Run the benchmark in the same place.
 - [ ] Import a photo and a long film of your own making from Photos. Save both and compare them.
 - [ ] During an import: switch apps, lock the phone, turn on airplane mode, and swipe the app away.
-      It continues after choosing the file again.
+      At the next unlock the upload goes on by itself. Only a file that was not encrypted yet has to be
+      chosen again.
+- [ ] Import in airplane mode. The item opens at once, and uploads after the connection is back.
+- [ ] Import the 1 GB film with little free space. The app says so instead of failing silently.
 
 **Locking**
 

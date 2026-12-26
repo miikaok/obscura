@@ -10,8 +10,10 @@ import {
   enterPin,
   expect,
   fixture,
+  holdEncryption,
   installPasskeys,
   openApp,
+  settled,
   test,
   tiles,
   unlock,
@@ -33,8 +35,7 @@ const clip = (() => {
 
 async function openTransfers(page: Page) {
   await page
-    .getByRole('button', { name: /import/i })
-    .filter({ hasText: /finish|stopped|Importing/ })
+    .getByRole('button', { name: /^(Encrypting|Uploading|Upload paused|\d+ imports?) / })
     .click()
   await expect(page.getByRole('dialog', { name: 'Imports' })).toBeVisible()
 }
@@ -75,7 +76,7 @@ test('the device test passes: lock halfway, resume, seek, export', async ({ page
   ])
 })
 
-test('an import survives a crash and continues with the same file only', async ({
+test('an item is ready before its upload, which survives a crash without the original', async ({
   page,
   network,
 }) => {
@@ -83,39 +84,105 @@ test('an import survives a crash and continues with the same file only', async (
   network.holdAfter(4)
   await chooseFiles(page, clip)
   await expect.poll(() => network.chunkUploads.length).toBeGreaterThan(4)
+  // Read from the encrypted copy on this device: the server has nothing to give.
+  await expect(page.getByRole('button', { name: /not uploaded yet$/ })).toHaveCount(1)
+  await tiles(page).click()
+  expect(await exportedDigest(page)).toBe(sha256(clip.buffer))
+  expect(network.exchanges.filter(({ path }) => /^\/api\/files/.test(path))).toEqual([])
+
   // A reload ends the page and its worker without any chance to clean up.
   await page.reload()
   network.release()
-  await unlock(page)
-
-  await openTransfers(page)
-  const pick = page.getByLabel(`Original of ${clip.name}`)
-  const altered = Buffer.from(clip.buffer)
-  altered[1000] = (altered[1000] as number) ^ 1
-  await pick.setInputFiles({ ...clip, buffer: altered })
-  await expect(page.getByRole('alert')).toContainText('This is not the same file')
-  await page.getByRole('button', { name: `Cancel importing ${clip.name}` }).click()
-  await expect(page.getByText('Everything is imported.')).toBeVisible()
-})
-
-test('an interrupted import resumes and exports the same bytes', async ({ page, network }) => {
-  await createVault(page)
-  network.holdAfter(4)
-  await chooseFiles(page, clip)
-  await expect.poll(() => network.chunkUploads.length).toBeGreaterThan(4)
-  await page.reload()
-  network.release()
-  await unlock(page)
-
   const before = network.chunkUploads.length
-  await openTransfers(page)
-  await page.getByLabel(`Original of ${clip.name}`).setInputFiles(clip)
-  await expect(page.getByText('Everything is imported.')).toBeVisible()
+  await unlock(page)
+  await expect(tiles(page)).toHaveCount(1)
+  await settled(page)
   // Seven chunks in all; four were stored before the crash.
   expect(network.chunkUploads.length - before).toBe(3)
-  await page.goBack()
   await tiles(page).click()
   expect(await exportedDigest(page)).toBe(sha256(clip.buffer))
+  expect(network.exchanges.some(({ path }) => /^\/api\/files/.test(path))).toBe(true)
+  // Nothing stays behind, not even an empty database.
+  await expect
+    .poll(() => page.evaluate(async () => (await indexedDB.databases()).map(({ name }) => name)))
+    .toEqual(['obscura'])
+})
+
+test('files that were not encrypted before a crash are named and can be chosen again', async ({
+  page,
+  network,
+}) => {
+  await createVault(page)
+  await holdEncryption(page)
+  await chooseFiles(page, [fixture('sea'), fixture('dunes')])
+  await openTransfers(page)
+  await expect(page.getByText('Waiting', { exact: true })).toHaveCount(1)
+  await page.reload()
+  await unlock(page)
+  await expect(tiles(page)).toHaveCount(0)
+  expect(network.chunkUploads).toEqual([])
+
+  await page.getByRole('button', { name: '2 imports to finish' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Imports' })
+  await dialog.getByRole('listitem').filter({ hasText: 'dunes.jpg' }).getByText('Discard').click()
+  await expect(dialog.getByText('dunes.jpg')).toHaveCount(0)
+  await page.getByLabel('Original of sea.jpg').setInputFiles(fixture('sea'))
+  await expect(page.getByText('Everything is in the vault.')).toBeVisible()
+  await page.goBack()
+  await tiles(page).click()
+  expect(await exportedDigest(page)).toBe(sha256(readFileSync(fixture('sea'))))
+})
+
+test('the server cannot hide a file, or bring one back, without being noticed', async ({
+  page,
+  network,
+}) => {
+  type Records = { records: { id: string }[]; next: number | null }
+  await createVault(page)
+  await chooseFiles(page, [fixture('sea'), fixture('dunes')])
+  await expect(tiles(page)).toHaveCount(2)
+  await settled(page)
+  let old = ''
+  network.rewrite = ({ path }, body) => {
+    if (path.startsWith('/api/records')) old = body
+    return body
+  }
+  const relock = async () => {
+    await page.getByRole('button', { name: 'Lock now' }).click()
+    await unlock(page)
+  }
+  await relock()
+
+  network.rewrite = ({ path }, body) => {
+    if (!path.startsWith('/api/records')) return body
+    const answer = JSON.parse(body) as Records
+    return JSON.stringify({ ...answer, records: answer.records.slice(1) })
+  }
+  await relock()
+  await expect(tiles(page)).toHaveCount(1)
+  await page.getByRole('button', { name: /^One item you did not delete is missing/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Changed on the server' })
+  await expect(dialog.getByRole('listitem')).toHaveCount(1)
+  // It was a passing fault, and the server is honest again.
+  network.rewrite = undefined
+  await dialog.getByRole('button', { name: 'Check again' }).click()
+  await expect(dialog.getByText('The server and this device agree.')).toBeVisible()
+  await page.goBack()
+  await expect(tiles(page)).toHaveCount(2)
+
+  await tiles(page).first().click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).last().click()
+  await expect(tiles(page)).toHaveCount(1)
+  // A backup from before the deletion.
+  network.rewrite = ({ path }, body) => (path.startsWith('/api/records') ? old : body)
+  await relock()
+  await expect(tiles(page)).toHaveCount(1)
+  await page.getByRole('button', { name: /A deleted item is back/ }).click()
+  await dialog.getByRole('button', { name: 'Accept what the server has' }).click()
+  await expect(tiles(page)).toHaveCount(2)
+  await relock()
+  await expect(page.getByText(/back on the server/)).toHaveCount(0)
 })
 
 test('a part of the app that does not load gets a second try', async ({
@@ -133,7 +200,7 @@ test('a part of the app that does not load gets a second try', async ({
   await expect(page.getByRole('button', { name: 'Create a vault' })).toBeVisible()
 })
 
-test('an import waits out a lost connection', async ({ page, network }) => {
+test('an upload waits out a lost connection', async ({ page, network }) => {
   await createVault(page)
   network.holdAfter(2)
   await chooseFiles(page, clip)
@@ -141,9 +208,10 @@ test('an import waits out a lost connection', async ({ page, network }) => {
   network.setOnline(false)
   network.release()
   await page.waitForTimeout(1_500)
-  await expect(tiles(page)).toHaveCount(0)
+  const waiting = page.getByRole('button', { name: /not uploaded yet$/ })
+  await expect(waiting).toHaveCount(1)
   network.setOnline(true)
-  await expect(tiles(page)).toHaveCount(1, { timeout: 40_000 })
+  await expect(waiting).toHaveCount(0, { timeout: 40_000 })
   await tiles(page).click()
   expect(await exportedDigest(page)).toBe(sha256(clip.buffer))
 })
@@ -157,6 +225,7 @@ test('the recovery phrase opens the vault on another device and evicts the first
   const phrase = await createVault(page)
   await chooseFiles(page, fixture('sea'))
   await expect(tiles(page)).toHaveCount(1)
+  await settled(page)
   await page.getByRole('button', { name: 'Lock now' }).click()
 
   // The same browser without its stored enrollment is a new device.

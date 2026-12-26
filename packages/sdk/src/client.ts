@@ -16,6 +16,7 @@ import type {
   VaultEngine,
 } from './engine'
 import { ObscuraError } from './errors'
+import { keepOutboxDatabase } from './outbox'
 import { createPasskey, type NewPasskey, usePasskey } from './passkey'
 import type { VaultResponse } from './protocol'
 import {
@@ -114,6 +115,7 @@ class WorkerSession {
 
   end(): void {
     if (this.signal.aborted) return
+    keepOutboxDatabase()
     this.#worker.terminate()
     this.#ended.abort(new ObscuraError('locked'))
     for (const url of this.#urls) URL.revokeObjectURL(url)
@@ -148,13 +150,18 @@ export class Vault {
   status = (signal?: AbortSignal): Promise<VaultResponse> =>
     this.#call('vaultStatus', [SIGNAL], { signal })
 
-  createImport = (source: ImportSource, signal?: AbortSignal): Promise<Item> =>
-    this.#call('createImport', [{ ...source, thumbnail: undefined }, SIGNAL], { signal })
-  attachSource = (fileId: string, file: Blob): Promise<void> =>
-    this.#call('attachSource', [fileId, file])
-  transfer = (fileId: string, details: MediaDetails, signal?: AbortSignal): Promise<Item> =>
-    this.#call('transfer', [fileId, details, SIGNAL], { signal })
-  /** Gives up an import, but never deletes a published file. */
+  /** Accepts what the server lists, after `library` reported a difference. */
+  acceptChanges = (): Promise<void> => this.#call('acceptChanges', [])
+
+  /** Notes an import on this device. Nothing is encrypted or sent yet. */
+  createImport = (source: ImportSource): Promise<string> => this.#call('createImport', [source])
+  /** Encrypts the file into this device's storage. The item can be used after that. */
+  seal = (fileId: string, details: MediaDetails, signal?: AbortSignal): Promise<Item> =>
+    this.#call('seal', [fileId, details, SIGNAL], { signal })
+  /** Moves an encrypted item to the server. False if it was deleted elsewhere. */
+  upload = (fileId: string, signal?: AbortSignal): Promise<boolean> =>
+    this.#call('upload', [fileId, SIGNAL], { signal })
+  /** Gives up an unfinished import, but never deletes a finished one. */
   cancelImport = (fileId: string): Promise<void> => this.#call('cancelImport', [fileId])
   delete = (fileId: string): Promise<void> => this.#call('deleteFile', [fileId])
 

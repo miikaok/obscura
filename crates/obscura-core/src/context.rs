@@ -120,6 +120,14 @@ pub fn record_aad(vault_id: &Id, record_id: &Id, revision: u32) -> Vec<u8> {
     aad
 }
 
+/// Associated data for what a device remembers about the vault.
+#[must_use]
+pub fn device_memory_aad(vault_id: &Id) -> Vec<u8> {
+    let mut aad = prefix_bytes(Kind::DeviceMemory, Suite::default()).to_vec();
+    aad.extend_from_slice(vault_id);
+    aad
+}
+
 /// Associated data for a wrapped file key.
 #[must_use]
 pub fn wrapped_file_key_aad(vault_id: &Id, file_id: &Id, version: u32) -> Vec<u8> {

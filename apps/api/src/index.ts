@@ -12,7 +12,7 @@ import { closeSession, requireSession } from './session'
 import {
   cancelUpload,
   cleanUp,
-  confirmedChunks,
+  confirmedParts,
   createUpload,
   deleteFile,
   getPart,
@@ -67,8 +67,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return listUploads(env, session)
     case 'POST uploads':
       return createUpload(env, session, await readJson(request))
-    case 'GET uploads :id chunks':
-      return confirmedChunks(env, session, id as string, url)
+    case 'GET uploads :id parts':
+      return confirmedParts(env, session, id as string, url)
     case 'PUT uploads :id parts :part':
       return putPart(request, env, session, id as string, part as string)
     case 'POST uploads :id publish':
@@ -77,8 +77,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return getPart(env, session, id as string, part as string)
     case 'DELETE uploads :id':
       return cancelUpload(env, session, id as string)
-    case 'DELETE files :id':
-      return deleteFile(env, session, id as string)
+    case 'POST files :id delete':
+      return deleteFile(env, session, id as string, await readJson(request))
   }
   throw notFound()
 }

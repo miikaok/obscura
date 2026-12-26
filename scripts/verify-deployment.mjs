@@ -66,11 +66,11 @@ const refused = [
   ['GET', '/api/records'],
   ['GET', '/api/uploads'],
   ['POST', '/api/uploads'],
-  ['GET', `/api/uploads/${id}/chunks`],
+  ['GET', `/api/uploads/${id}/parts`],
   ['PUT', `/api/uploads/${id}/parts/0`],
   ['POST', `/api/uploads/${id}/publish`],
   ['GET', `/api/files/${id}/parts/0`],
-  ['DELETE', `/api/files/${id}`],
+  ['POST', `/api/files/${id}/delete`],
 ]
 for (const [method, path] of refused) {
   const response = await load(path, { method, headers: { origin } })

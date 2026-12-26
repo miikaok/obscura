@@ -19,6 +19,8 @@ export class Network {
   readonly exchanges: Exchange[] = []
   /** Requests for which the server pretends to have nothing. */
   missing: (exchange: Exchange) => boolean = () => false
+  /** Changes an answer on its way, as a dishonest server would. */
+  rewrite: ((exchange: Exchange, body: string) => string) | undefined
   #server: Server
   #online = true
   #held:
@@ -50,13 +52,30 @@ export class Network {
             port: this.target.port,
             method: exchange.method,
             path: exchange.path,
-            headers: exchange.headers,
+            // A rewrite needs the answer as it is, not compressed.
+            headers: this.rewrite
+              ? { ...exchange.headers, 'accept-encoding': 'identity' }
+              : exchange.headers,
           },
           (response) => {
             exchange.status = response.statusCode ?? 0
             exchange.responseHeaders = response.headers
-            outgoing.writeHead(exchange.status, response.headers)
-            response.pipe(outgoing)
+            const { rewrite } = this
+            if (!rewrite || !exchange.path.startsWith('/api/')) {
+              outgoing.writeHead(exchange.status, response.headers)
+              return response.pipe(outgoing)
+            }
+            const parts: Buffer[] = []
+            response.on('data', (part: Buffer) => parts.push(part))
+            response.on('end', () => {
+              const original = Buffer.concat(parts)
+              const changed = rewrite(exchange, original.toString())
+              const body = changed === original.toString() ? original : Buffer.from(changed)
+              const { 'transfer-encoding': _, ...headers } = response.headers
+              if (exchange.status !== 204) headers['content-length'] = `${body.length}`
+              outgoing.writeHead(exchange.status ?? 500, headers)
+              outgoing.end(body)
+            })
           },
         )
         forward.on('error', () => outgoing.destroy())

@@ -1,6 +1,14 @@
 import type { Item } from '@obscura/sdk'
 import { useQuery } from '@tanstack/react-query'
-import { ImageOff, LockKeyhole, Plus, Settings2, Video } from 'lucide-react'
+import {
+  ChevronRight,
+  CloudUpload,
+  ImageOff,
+  LockKeyhole,
+  Plus,
+  Settings2,
+  Video,
+} from 'lucide-react'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { openLayer } from '../app/layers'
 import { expectSystemSheet, lock } from '../app/session'
@@ -17,7 +25,7 @@ import { TransferTray } from './transfers'
 
 export function Library() {
   const session = useSession()
-  const { items, pending, damaged } = useStore(session.library)
+  const { items, damaged, missing, returned } = useStore(session.library)
   const query = useQuery({
     queryKey: ['library'],
     queryFn: ({ signal }) => session.loadLibrary(signal),
@@ -25,6 +33,7 @@ export function Library() {
   const picker = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState(0)
   const wrongPins = session.vault.info.failuresBefore
+  const unexplained = missing.length + returned.length
   const empty = query.isSuccess && items.length === 0
 
   return (
@@ -63,6 +72,25 @@ export function Library() {
           shown.
         </ErrorText>
       )}
+      {unexplained > 0 && (
+        // The alert goes around the button: within one, it would take its name away.
+        <div role="alert">
+          <button
+            type="button"
+            onClick={() => openLayer({ type: 'changes' })}
+            className="flex w-full items-center justify-between gap-3 px-5 pb-3 text-left text-[0.9375rem] leading-snug text-danger active:opacity-70"
+          >
+            {missing.length > 0
+              ? `${missing.length === 1 ? 'One item' : `${missing.length} items`} you did not delete ${missing.length === 1 ? 'is' : 'are'} missing from the server.`
+              : `${returned.length === 1 ? 'A deleted item is' : `${returned.length} deleted items are`} back on the server.`}
+            <ChevronRight
+              className="size-5 shrink-0 text-faint"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      )}
       {refused > 0 && (
         <ErrorText className="px-5 pb-3">
           {refused === 1 ? 'One file was' : `${refused} files were`} skipped. Only photos and videos
@@ -84,12 +112,12 @@ export function Library() {
             Try again
           </Button>
         </div>
-      ) : empty ? (
+      ) : empty && !missing.length ? (
         <div className="flex flex-1 flex-col items-center justify-center px-10 pb-10 text-center">
           <Logo open={false} className="size-24" />
           <h2 className="mt-7 text-xl font-medium tracking-tight">Nothing in here yet</h2>
           <p className="mt-2 max-w-72 text-[1.0625rem] leading-snug text-muted">
-            Import a photo or video. It is encrypted before it leaves this device.
+            Import a photo or video. It is encrypted on this device before anything is sent.
           </p>
         </div>
       ) : (
@@ -103,7 +131,7 @@ export function Library() {
       )}
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 bg-linear-to-t from-room via-room/80 to-transparent px-4 pt-14 pb-[max(calc(var(--inset-bottom)+0.25rem),1rem)]">
-        <TransferTray pending={pending} />
+        <TransferTray />
         <Button
           size="pill"
           className="pointer-events-auto"
@@ -141,12 +169,12 @@ function summary(items: Item[]): string {
   return [...count(photos, 'photo'), ...count(videos, 'video')].join(', ') || 'Empty'
 }
 
-function describeItem({ mime, durationMs, createdMs, name }: Item): string {
+function describeItem({ mime, durationMs, createdMs, name, onlyHere }: Item): string {
   const video = mime.startsWith('video/')
   const kind = video
     ? `Video, ${durationMs ? formatDuration(durationMs) : 'unknown length'}`
     : 'Photo'
-  return `${kind}, ${formatDate(createdMs)}, ${name}`
+  return `${kind}, ${formatDate(createdMs)}, ${name}${onlyHere ? ', not uploaded yet' : ''}`
 }
 
 function Tile({ item }: { item: Item }) {
@@ -189,6 +217,13 @@ function Tile({ item }: { item: Item }) {
               <Placeholder className="size-6" strokeWidth={1.25} aria-hidden="true" />
             </span>
           )
+        )}
+        {item.onlyHere && (
+          <CloudUpload
+            className="absolute bottom-1 left-1.5 size-4 text-light [filter:drop-shadow(0_0_3px_rgb(0_0_0/0.9))]"
+            strokeWidth={2}
+            aria-hidden="true"
+          />
         )}
         {video && item.durationMs > 0 && (
           <span className="tabular absolute right-1.5 bottom-1 text-[0.75rem] font-medium text-light [text-shadow:0_0_4px_rgb(0_0_0/0.9)]">

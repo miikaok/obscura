@@ -29,8 +29,35 @@ be enabled once in the dashboard, which asks for a payment method even for the f
 Every run builds, runs lint, type checks and the unit suites, applies migrations, deploys, and then
 compares each served file with the build.
 
+To keep the files somewhere else than R2, [set up the bucket](#your-own-bucket) before the first run.
+
 Then, on the iPhone: open the address in Safari, choose Share and Add to Home Screen, open Obscura
 from there, and create the vault with the setup code. The code stops working once the vault exists.
+
+## Your own bucket
+
+Any provider with an S3-compatible API works, as long as it has a certificate that Cloudflare trusts.
+
+1. Create a **private** bucket and a key that can read, write, list and delete in this bucket only.
+2. Copy `.storage.env.example` to `.storage.env` and fill in the HTTPS address of the bucket and the
+   key. Git ignores that file.
+3. `node scripts/check-storage.mjs` tries it out with the code the server uses. It stops if the
+   bucket is public or does not verify what it receives, and tells you if it keeps old versions.
+4. `npm run deploy` runs the same check and hands the address and key to the server as secrets. R2 is
+   then not used, and the server loses its access to it.
+
+| Provider | Address | Note |
+| --- | --- | --- |
+| Amazon S3 | `https://BUCKET.s3.REGION.amazonaws.com` | |
+| Backblaze B2 | `https://s3.REGION.backblazeb2.com/BUCKET` | Keeps old versions by default. Set the lifecycle to "Keep only the last version" |
+| Cloudflare R2, another account | `https://ACCOUNT.r2.cloudflarestorage.com/BUCKET` | |
+| Google Cloud Storage | `https://storage.googleapis.com/BUCKET` | Needs an HMAC key |
+| MinIO, SeaweedFS | `https://your-host/BUCKET` | The only two we have tested, on 26 December 2026. The others follow their documentation |
+
+**Moving a vault that has files.** Change `.storage.env`, run `npm run deploy -- --move-storage`, and
+then copy everything, for example with `rclone copy old: new:` followed by `rclone check old: new:
+--one-way`. In this order nothing can arrive in the old bucket after you copied it. Until the copy is
+done, older files do not open. Empty the old bucket afterwards.
 
 ## Automated pipeline
 
@@ -40,7 +67,8 @@ have turned that on:
 1. Deploy once from your computer, and commit the `database_id` that this writes.
 2. Create the environment `production` with yourself as required reviewer, limited to `main`.
 3. Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` to that environment. The token needs only
-   Workers Scripts, D1 and Workers R2 Storage: Edit, on this one account.
+   Workers Scripts, D1 and Workers R2 Storage: Edit, on this one account. A pipeline keeps the storage
+   that you last deployed with.
 4. Protect `main`: pull request, code owner review, passing checks.
 5. Set the repository variable `DEPLOY_ENABLED` to `true`.
 
@@ -69,9 +97,8 @@ uploading. Cloudflare's budget alerts only inform.
 1 January 2027 and existing ones from 15 March 2027. 100 GB would be about $1.35, later $1.67, a
 month. Raise `STORAGE_CAP_BYTES` and deploy.
 
-Not verified: whether publishing a single film of several gigabytes stays within the free plan's
-10 ms of CPU time per request. 1 GB passed locally, where that limit does not apply. 72 MB passed on
-Cloudflare.
+With your own bucket, its provider's prices apply instead, and `STORAGE_CAP_BYTES` in `wrangler.jsonc`
+should match what you want to pay for. Check what reading costs: many providers charge for downloads.
 
 ## Recovery
 
@@ -85,8 +112,9 @@ Cloudflare.
 | A bad deployment | `npx wrangler rollback` in `apps/api`, or deploy an earlier commit |
 | Damaged database | `npx wrangler d1 time-travel restore obscura --timestamp=…`, up to 7 days back |
 | Deleted bucket | Only your own copy helps |
+| "Items are missing from the server" | Choose Check again. If they stay missing, restore the database or the bucket. Accept only what you can explain |
 
-The free tier has no backup of R2. To make one, export the database with `npx wrangler d1 export
+There is no backup of the bucket by default. To make one, export the database with `npx wrangler d1 export
 obscura --remote --output=obscura.sql` and copy the bucket with any S3 tool, such as `rclone`. Both are
 as unreadable as on the server. Neither is a replacement for the recovery phrase.
 

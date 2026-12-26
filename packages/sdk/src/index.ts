@@ -7,9 +7,10 @@ export type {
   Item,
   Library,
   MediaDetails,
-  PendingImport,
+  UnfinishedImport,
 } from './engine'
 export { type ErrorCode, ObscuraError } from './errors'
+export type { Remembered } from './memory'
 export { type NewPasskey, passkeySupported } from './passkey'
 export type { AttemptState, VaultResponse } from './protocol'
 export { registerServiceWorker } from './trusted'

@@ -44,6 +44,29 @@ findings. All are fixed, each with a regression test unless noted.
 | One import ending at the wrong moment made the whole library fail to load | Low |
 | Some secrets were not overwritten after errors (not tested) | Low |
 
+## Encrypt first, rollback check, own bucket (26 December 2026)
+
+One reviewer, with the requirements but without our opinion of the code. No way to plaintext or keys,
+but ten defects, one of them critical. All were fixed before this version was published.
+
+| Finding | Severity |
+| --- | --- |
+| An import given up on one device and uploaded again from another was deleted from the bucket a day later, by the cleanup of the first attempt | **Critical** |
+| Moving a vault to another bucket could lose uploads made during the move (procedure changed, not covered by a test) | Medium |
+| If the memory of the device could not be read once, the next change replaced it with an empty one, and the rollback check was silently gone | Medium |
+| Items deleted under the previous server version would show as damaged | Medium |
+| A lock between publishing and tidying up left the encrypted copy on the device for good | Low |
+| "Device full" could appear as an unknown error | Low |
+| Uploads could wait behind a deleted one until the next unlock (not covered by a test) | Low |
+| An import discarded in another window could come back without its content | Low |
+| An import cancelled at the last moment was kept | Low |
+| A failure during deployment could hide which bucket is in use (not covered by a test) | Low |
+
+Our own tests found another one first: in WebKit, the database of a worker that was ended by a lock
+can stay open. Removing the emptied outbox then waited forever, in 5 of 15 runs, and the upload seemed
+stuck at 100%. The outbox is now removed only when no worker has been ended, or when the app is next
+opened. After that change 16 of 16 runs passed.
+
 ## Found with the debugger
 
 `tests/e2e/forensics.spec.ts` stores photos named like agreements, contracts, medical and intimate

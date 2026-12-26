@@ -50,6 +50,8 @@ pub enum Kind {
     WrappedVaultKeyDevice = 6,
     /// The vault key wrapped by the recovery secret.
     WrappedVaultKeyRecovery = 7,
+    /// What one device remembers about the vault.
+    DeviceMemory = 8,
 }
 
 impl From<Kind> for core::Kind {
@@ -62,6 +64,7 @@ impl From<Kind> for core::Kind {
             Kind::WrappedFileKey => Self::WrappedFileKey,
             Kind::WrappedVaultKeyDevice => Self::WrappedVaultKeyDevice,
             Kind::WrappedVaultKeyRecovery => Self::WrappedVaultKeyRecovery,
+            Kind::DeviceMemory => Self::DeviceMemory,
         }
     }
 }
@@ -102,6 +105,12 @@ pub fn envelope_overhead() -> usize {
 #[wasm_bindgen(js_name = recordAad)]
 pub fn record_aad(vault_id: &[u8], record_id: &[u8], revision: u32) -> JsResult<Vec<u8>> {
     Ok(core::record_aad(&id(vault_id)?, &id(record_id)?, revision))
+}
+
+/// Associated data for what a device remembers about the vault.
+#[wasm_bindgen(js_name = deviceMemoryAad)]
+pub fn device_memory_aad(vault_id: &[u8]) -> JsResult<Vec<u8>> {
+    Ok(core::device_memory_aad(&id(vault_id)?))
 }
 
 /// Associated data for a wrapped file key.

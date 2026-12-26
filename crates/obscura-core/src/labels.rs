@@ -28,11 +28,13 @@ pub enum KeyLabel {
     PinProof,
     /// All unlock factors to the device wrapping key.
     DeviceWrap,
+    /// Vault key to the key for what a device remembers about the vault.
+    VaultMemory,
 }
 
 impl KeyLabel {
     /// Every label, in a fixed order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::FileChunk,
         Self::FileManifest,
         Self::FileThumbnail,
@@ -45,6 +47,7 @@ impl KeyLabel {
         Self::PinBinding,
         Self::PinProof,
         Self::DeviceWrap,
+        Self::VaultMemory,
     ];
 
     /// The label text. Changing one is a format change.
@@ -63,6 +66,7 @@ impl KeyLabel {
             Self::PinBinding => "obscura/v1/device/pin-binding",
             Self::PinProof => "obscura/v1/device/pin-proof",
             Self::DeviceWrap => "obscura/v1/device/wrap",
+            Self::VaultMemory => "obscura/v1/vault/memory",
         }
     }
 }

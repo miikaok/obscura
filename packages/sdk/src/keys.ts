@@ -23,6 +23,7 @@ const LABELS = [
   'pinBinding',
   'pinProof',
   'deviceWrap',
+  'vaultMemory',
 ] as const
 export type Label = (typeof LABELS)[number]
 
@@ -89,14 +90,17 @@ export interface VaultKeys {
   vaultId: Bytes
   record: CryptoKey
   fileWrap: CryptoKey
+  /** For what this device remembers about the vault. */
+  memory: CryptoKey
 }
 
 export async function deriveVaultKeys(vaultKey: CryptoKey, vaultId: Bytes): Promise<VaultKeys> {
-  const [record, fileWrap] = await Promise.all([
+  const [record, fileWrap, memory] = await Promise.all([
     deriveAes(vaultKey, 'vaultRecord', vaultId, ['encrypt', 'decrypt']),
     deriveAes(vaultKey, 'vaultFileWrap', vaultId, ['encrypt', 'unwrapKey']),
+    deriveAes(vaultKey, 'vaultMemory', vaultId, ['encrypt', 'decrypt']),
   ])
-  return { vaultId, record, fileWrap }
+  return { vaultId, record, fileWrap, memory }
 }
 
 export const sealRecord = (keys: VaultKeys, id: Uint8Array, revision: number, record: Uint8Array) =>
@@ -104,6 +108,12 @@ export const sealRecord = (keys: VaultKeys, id: Uint8Array, revision: number, re
 
 export const openRecord = (keys: VaultKeys, id: Uint8Array, revision: number, object: Uint8Array) =>
   openObject(keys.record, Kind.Record, core.recordAad(keys.vaultId, id, revision), object)
+
+export const sealMemory = (keys: VaultKeys, memory: Uint8Array) =>
+  sealRandom(keys.memory, Kind.DeviceMemory, core.deviceMemoryAad(keys.vaultId), memory as Bytes)
+
+export const openMemory = (keys: VaultKeys, object: Uint8Array) =>
+  openObject(keys.memory, Kind.DeviceMemory, core.deviceMemoryAad(keys.vaultId), object)
 
 // ── File keys ────────────────────────────────────────────────────────────────
 

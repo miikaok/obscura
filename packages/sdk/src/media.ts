@@ -1,10 +1,10 @@
 // Random access to one encrypted file: chunk cache, range streaming, export.
-import type { ApiClient } from './api'
 import { type Bytes, toHex } from './bytes'
 import { core, type FileContext, type Manifest } from './core'
 import { ObscuraError } from './errors'
 import type { FileKeys } from './keys'
 import { exportChunks, openChunk } from './pipeline'
+import type { PartName } from './protocol'
 import type { StreamReply, StreamRequest } from './stream'
 
 /** Decrypted chunks kept per open file. Bounds memory during playback. */
@@ -35,7 +35,7 @@ export class OpenFile {
     readonly context: FileContext,
     readonly manifest: Manifest,
     private readonly keys: FileKeys,
-    private readonly api: ApiClient,
+    private readonly load: (name: PartName, signal?: AbortSignal) => Promise<Bytes>,
     private readonly gauge: Gauge,
   ) {}
 
@@ -65,7 +65,7 @@ export class OpenFile {
 
   /** The same without caching, for reads that touch every chunk once. */
   async fetchChunk(index: number, signal?: AbortSignal): Promise<Bytes> {
-    const object = await this.api.getPart(this.fileId, index, signal)
+    const object = await this.load(index, signal)
     return openChunk(this.manifest, this.context, this.keys, index, object)
   }
 

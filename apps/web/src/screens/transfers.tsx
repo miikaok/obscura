@@ -1,4 +1,4 @@
-import type { PendingImport } from '@obscura/sdk'
+import type { UnfinishedImport } from '@obscura/sdk'
 import { ChevronUp, RotateCw, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useRef, useState } from 'react'
@@ -15,31 +15,54 @@ import { useStore } from '../lib/store'
 import { ACCEPT } from '../media/describe'
 
 const fraction = (done: number, total: number) => (total ? done / total : 0)
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
 /** Imports that no queue entry covers, because the app was closed or locked. */
-function useInterrupted(pending: PendingImport[]): PendingImport[] {
-  const list = useStore(useSession().transfers.list)
-  const running = new Set(list.map((entry) => entry.fileId))
-  return pending.filter((entry) => !running.has(entry.fileId))
+function useUnfinished(): UnfinishedImport[] {
+  const session = useSession()
+  const { unfinished } = useStore(session.library)
+  const running = new Set(useStore(session.transfers.list).map((entry) => entry.fileId))
+  return unfinished.filter((entry) => !running.has(entry.fileId))
 }
 
-/** One line above the import button that opens the full list. */
-export function TransferTray({ pending }: { pending: PendingImport[] }) {
+function useSummary(): { text: string; value?: number; paused?: boolean } {
   const { transfers } = useSession()
   const list = useStore(transfers.list)
   const finished = useStore(transfers.finishedBytes)
-  const interrupted = useInterrupted(pending).length
-  const stopped = list.filter((entry) => entry.error).length
-  const done = list.reduce((sum, entry) => sum + entry.doneBytes, finished)
-  const total = list.reduce((sum, entry) => sum + entry.totalBytes, finished)
-  const active = list.length - stopped
+  const unfinished = useUnfinished().length
+  const of = (state: Transfer['state']) => list.filter((entry) => entry.state === state).length
+  const sum = (pick: (entry: Transfer) => number) =>
+    list.reduce((total, entry) => total + pick(entry), finished)
 
-  let text = ''
-  if (stopped) text = stopped === 1 ? 'One import stopped' : `${stopped} imports stopped`
-  else if (active) text = active === 1 ? 'Importing 1 item' : `Importing ${active} items`
-  else if (interrupted) {
-    text = interrupted === 1 ? 'One import to finish' : `${interrupted} imports to finish`
+  const failed = of('failed')
+  if (failed) return { text: `${count(failed, 'import')} stopped` }
+  const sealing = list.filter((entry) => entry.step === 'sealing').length
+  const total = sum((entry) => entry.bytes)
+  if (sealing) {
+    const value = fraction(
+      sum((entry) => entry.sealedBytes),
+      total,
+    )
+    return { text: `Encrypting ${count(sealing, 'item')}`, value }
   }
+  if (list.length) {
+    const value = fraction(
+      sum((entry) => entry.uploadedBytes),
+      total,
+    )
+    const paused = of('paused') > 0
+    return {
+      text: paused ? 'Upload paused' : `Uploading ${count(list.length, 'item')}`,
+      value,
+      paused,
+    }
+  }
+  return { text: unfinished ? `${count(unfinished, 'import')} to finish` : '' }
+}
+
+/** One line above the import button that opens the full list. */
+export function TransferTray() {
+  const { text, value, paused = false } = useSummary()
   return (
     <AnimatePresence>
       {text && (
@@ -55,17 +78,12 @@ export function TransferTray({ pending }: { pending: PendingImport[] }) {
           <span className="flex items-center justify-between text-[0.9375rem]">
             <span>{text}</span>
             <span className="tabular flex items-center gap-2 text-muted">
-              {active > 0 && `${Math.floor(fraction(done, total) * 100)}%`}
+              {value !== undefined && `${Math.floor(value * 100)}%`}
               <ChevronUp className="size-4" strokeWidth={1.75} aria-hidden="true" />
             </span>
           </span>
-          {active > 0 && (
-            <Progress
-              className="mt-2.5"
-              label="Import progress"
-              value={fraction(done, total)}
-              paused={stopped > 0}
-            />
+          {value !== undefined && (
+            <Progress className="mt-2.5" label="Import progress" value={value} paused={paused} />
           )}
         </motion.button>
       )}
@@ -74,101 +92,114 @@ export function TransferTray({ pending }: { pending: PendingImport[] }) {
 }
 
 export function TransferList() {
-  const session = useSession()
-  const list = useStore(session.transfers.list)
-  const interrupted = useInterrupted(useStore(session.library).pending)
-  if (!list.length && !interrupted.length) {
-    return <p className="py-6 text-[1.0625rem] text-muted">Everything is imported.</p>
+  const list = useStore(useSession().transfers.list)
+  const unfinished = useUnfinished()
+  if (!list.length && !unfinished.length) {
+    return <p className="py-6 text-[1.0625rem] text-muted">Everything is in the vault.</p>
   }
   return (
     <>
       <p className="text-[0.9375rem] leading-snug text-muted">
-        Keep Obscura open while it imports. Leaving the app locks the vault and pauses the import.
+        Files are encrypted on this device, then uploaded. Keep the originals until both are done.
+        If the vault locks, the upload goes on after the next unlock.
       </p>
       <ul className="mt-2 divide-y divide-line">
         {list.map((entry) => (
           <Running key={entry.key} entry={entry} />
         ))}
-        {interrupted.map((entry) => (
-          <Interrupted key={entry.fileId} entry={entry} />
+        {unfinished.map((entry) => (
+          <Unfinished key={entry.fileId} entry={entry} />
         ))}
       </ul>
     </>
   )
 }
 
+function describeState({ step, state, bytes, sealedBytes, uploadedBytes }: Transfer): string {
+  const sealing = step === 'sealing'
+  if (state === 'paused') return 'Encrypted. The upload is paused.'
+  if (state === 'failed') return sealing ? 'Not encrypted' : 'Encrypted, not uploaded'
+  if (state === 'waiting') return sealing ? 'Waiting' : 'Encrypted, waiting to upload'
+  const done = formatBytes(sealing ? sealedBytes : uploadedBytes)
+  return `${sealing ? 'Encrypting' : 'Uploading'}, ${done} of ${formatBytes(bytes)}`
+}
+
 function Running({ entry }: { entry: Transfer }) {
   const { transfers } = useSession()
-  const labels = {
-    waiting: 'Waiting',
-    preparing: 'Preparing',
-    uploading: `${formatBytes(entry.doneBytes)} of ${formatBytes(entry.totalBytes)}`,
-    paused: 'Paused',
-    failed: 'Stopped',
-  }
+  const { name, step, state, error, bytes } = entry
   return (
     <li className="py-4">
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[1.0625rem]">{entry.name}</p>
-          <p className="tabular text-[0.8125rem] text-faint">{labels[entry.state]}</p>
+          <p className="truncate text-[1.0625rem]">{name}</p>
+          <p className="tabular text-[0.8125rem] text-faint">{describeState(entry)}</p>
         </div>
-        {entry.error && entry.error.code !== 'source_changed' && (
+        {error && error.code !== 'local_copy_damaged' && (
           <Button
             variant="secondary"
             size="icon"
-            aria-label={`Continue importing ${entry.name}`}
+            aria-label={`Continue importing ${name}`}
             onClick={() => transfers.retry(entry.key)}
           >
             <RotateCw className="size-4.5" strokeWidth={1.75} />
           </Button>
         )}
-        <Button
-          variant="secondary"
-          size="icon"
-          aria-label={`Cancel importing ${entry.name}`}
-          onClick={() => transfers.cancel(entry.key)}
-        >
-          <X className="size-4.5" strokeWidth={1.75} />
-        </Button>
+        {step === 'sealing' && (
+          <Button
+            variant="secondary"
+            size="icon"
+            aria-label={`Cancel importing ${name}`}
+            onClick={() => transfers.cancel(entry.key)}
+          >
+            <X className="size-4.5" strokeWidth={1.75} />
+          </Button>
+        )}
       </div>
       <Progress
         className="mt-3"
-        label={`Import of ${entry.name}`}
-        value={fraction(entry.doneBytes, entry.totalBytes)}
-        paused={entry.state === 'paused' || entry.state === 'failed'}
+        label={`Import of ${name}`}
+        value={fraction(step === 'sealing' ? entry.sealedBytes : entry.uploadedBytes, bytes)}
+        paused={state === 'paused' || state === 'failed'}
       />
-      {entry.error && <ErrorText className="mt-2.5">{messageFor(entry.error)}</ErrorText>}
+      {error && <ErrorText className="mt-2.5">{messageFor(error)}</ErrorText>}
     </li>
   )
 }
 
-function Interrupted({ entry }: { entry: PendingImport }) {
+function Unfinished({ entry }: { entry: UnfinishedImport }) {
   const session = useSession()
   const picker = useRef<HTMLInputElement>(null)
   const [failure, setFailure] = useState<string>()
-  const run = (action: Promise<unknown>) =>
-    action.catch((error: unknown) => setFailure(messageFor(error)))
+  const here = entry.place === 'here'
   return (
     <li className="py-4">
       <p className="truncate text-[1.0625rem]">{entry.name}</p>
       <p className="tabular mt-0.5 text-[0.9375rem] leading-snug text-muted">
-        {Math.floor(fraction(entry.confirmedChunks, entry.chunkCount) * 100)}% of{' '}
-        {formatBytes(entry.size)} is stored. Choose the same original to finish.
+        {here
+          ? 'The vault locked before this was encrypted. Choose the file again.'
+          : 'Another device is uploading this, or stopped before it was done.'}
       </p>
       {failure && <ErrorText className="mt-2">{failure}</ErrorText>}
       <div className="mt-3 flex gap-2">
+        {here && (
+          <Button
+            size="small"
+            onClick={() => {
+              setFailure(undefined)
+              expectSystemSheet()
+              picker.current?.click()
+            }}
+          >
+            Choose again
+          </Button>
+        )}
         <Button
+          variant="danger"
           size="small"
-          onClick={() => {
-            setFailure(undefined)
-            expectSystemSheet()
-            picker.current?.click()
-          }}
+          onClick={() =>
+            session.discard(entry.fileId).catch((error: unknown) => setFailure(messageFor(error)))
+          }
         >
-          Choose original
-        </Button>
-        <Button variant="danger" size="small" onClick={() => run(session.discard(entry.fileId))}>
           Discard
         </Button>
       </div>
@@ -182,7 +213,7 @@ function Interrupted({ entry }: { entry: PendingImport }) {
         onChange={({ target }) => {
           const file = target.files?.[0]
           target.value = ''
-          if (file) void run(session.transfers.resume(entry.fileId, file))
+          if (file) session.transfers.replace(entry.fileId, file)
         }}
       />
     </li>

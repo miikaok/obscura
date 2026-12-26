@@ -7,6 +7,7 @@ import { Loader } from '../components/loader'
 import { Button } from '../components/ui/button'
 import { Sheet } from '../components/ui/sheet'
 import { useStore } from '../lib/store'
+import { ServerChanges } from '../screens/changes-sheet'
 import { CreateVault } from '../screens/create'
 import { DeleteItem } from '../screens/delete-sheet'
 import { ExportOriginal } from '../screens/export-sheet'
@@ -109,6 +110,9 @@ function Layers({ session }: { session: VaultSession }) {
       </ItemSheet>
       <Sheet open={top === 'transfers'} onClose={closeLayer} title="Imports">
         <TransferList />
+      </Sheet>
+      <Sheet open={top === 'changes'} onClose={closeLayer} title="Changed on the server">
+        <ServerChanges />
       </Sheet>
       <Sheet open={top === 'settings'} onClose={closeLayer} title="Settings">
         <Settings />

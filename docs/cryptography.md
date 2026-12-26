@@ -9,7 +9,7 @@ the reference implementation. How they are combined is ours, and that is what ne
 ```
 recovery phrase (24 words, 256 bits) ──HKDF──► recovery wrap key ──┐
                                                                    ├─► vault key (random, 256 bits)
-PIN ─Argon2id─► + device key ─HMAC─► bound PIN ─┐                  │     ├─HKDF─► record key
+PIN ─Argon2id─► + device key ─HMAC─► bound PIN ─┐                  │     ├─HKDF─► record key, memory key
 passkey PRF output ─────────────────────────────┼─HKDF─► device ───┘     └─HKDF─► file wrap key
 server share ───────────────────────────────────┘        wrap key                    │
                                                                       file key (random, one per file)
@@ -49,6 +49,7 @@ recovery phrase helps. After the next correct PIN the app tells you how many wro
 
 | They have                                        | Can they test PINs offline?                   | Can they open the vault?                 |
 | ------------------------------------------------ | --------------------------------------------- | ---------------------------------------- |
+| **Bucket alone**                                 | No, nothing in it depends on a PIN            | No                                       |
 | Database and bucket                              | No, the device key and PRF output are missing | No                                       |
 | Browser storage, and use of the device key       | No, there is nothing to compare with          | No                                       |
 | Both of the above                                | No, the proof also depends on the passkey     | No                                       |
@@ -56,7 +57,19 @@ recovery phrase helps. After the next correct PIN the app tells you how many wro
 | Passkey and live server                          | Ten guesses, then the share is gone           | Only with this browser's storage as well |
 | Recovery phrase and live server, or its database | Not needed                                    | **Yes**                                  |
 
-The third row was a review finding: until 26 December 2026 the proof did not include the passkey.
+The fourth row was a review finding: until 26 December 2026 the proof did not include the passkey.
+
+## Why the bucket can be anywhere
+
+The bucket holds chunks, manifests and thumbnails, and nothing else. Their keys are derived from a
+random 256-bit key per file. That key is stored only wrapped by the vault key, and only in the
+database. So whoever has the whole bucket has no password to guess, no public key to break and no
+wrapped key to attack. What remains is guessing 256 random bits, one file at a time. **No practical
+attack on AES-256-GCM used this way is known**, and the best known quantum attack still leaves about
+128 bits. That is not a proof, and a mistake in our code could still weaken it.
+
+Deleting a file destroys its wrapped key. Copies of its objects that someone kept are then out of
+reach even for the owner, once D1's 7-day history has passed.
 
 ## Nonces
 

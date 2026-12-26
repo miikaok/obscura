@@ -8,12 +8,14 @@
 │   ▼                                          │        ├─────────────────────┤
 │ Vault worker    keys, uploads, decryption    │ HTTPS  │ Worker   /api/*     │
 │   ├ Rust core   format, hashes, manifests    │◄──────►│   sessions, limits  │
-│   ├ Web Crypto  AES-GCM, HKDF, HMAC          │ cipher-│   ├ D1  verifiers,  │
-│   └ KDF worker  Argon2id, ends after one PIN │ text   │   │     records     │
-│   ▲                                          │        │   └ R2  chunks      │
-│ Service worker  answers <video> with bytes   │        │        (private)    │
-│                 the vault worker decrypted   │        └─────────────────────┘
-└──────────────────────────────────────────────┘
+│   ├ Web Crypto  AES-GCM, HKDF, HMAC          │ cipher-│   └ D1  verifiers,  │
+│   ├ Outbox      encrypted, not yet uploaded  │ text   │         records     │
+│   └ KDF worker  Argon2id, ends after one PIN │        └─────────┬───────────┘
+│   ▲                                          │                  │ binding or HTTPS
+│ Service worker  answers <video> with bytes   │        ┌─────────▼───────────┐
+│                 the vault worker decrypted   │        │ R2 or any S3 bucket │
+└──────────────────────────────────────────────┘        │   chunks (private)  │
+                                                        └─────────────────────┘
 ```
 
 ## Who does what
@@ -35,19 +37,37 @@ that one fetches, checks and decrypts only the chunks concerned. No vault respon
 **The server** checks a session on every request, including each chunk. It enforces the storage cap
 and the limit on PIN attempts. It cannot read anything it stores.
 
-## Import
+**The bucket** is reached by the server only. The app never learns its address or its key.
 
-1. The page reads dimensions and draws a thumbnail.
-2. The worker creates a random file key, wraps it with the vault key, and registers the upload.
-3. Each chunk is hashed, padded, encrypted and sent. Up to four are in flight. The nonce comes from
-   the content, so a retry after a failure produces the same bytes.
-4. The server stores each object with its SHA-256 checksum and refuses to overwrite it.
-5. The encrypted manifest and thumbnail follow, then the record is published. Until then the file
-   does not exist for the library.
+## Import: encrypt first
 
-After a lock or crash the chunk hashes on the server tell the worker which chunks it can skip. The
-user chooses the same file again, because a web app cannot keep access to it. A different file is
-detected by its content.
+1. The worker creates a random file key, wraps it with the vault key, and notes the import in the
+   outbox: an IndexedDB database that holds ciphertext, random ids and checksums, nothing else.
+2. The page reads dimensions and draws a thumbnail.
+3. Each chunk is hashed, padded, encrypted and written to the outbox, then manifest, thumbnail and
+   the finished record. **Nothing has been sent so far.** The item appears in the library and can be
+   viewed and exported. A small mark shows that it exists on this device only.
+4. The uploader sends the parts, up to four at a time. It works from the outbox alone and has no
+   access to a key, so a mistake in it can only send ciphertext.
+5. The server claims each name together with its SHA-256 checksum in D1 before it stores the object,
+   and the storage verifies that checksum. A name can never get a second content.
+6. When every part is confirmed, the record is published, and only then does the copy on the device
+   go.
+
+After a lock, a crash or a lost connection the upload goes on by itself at the next unlock and sends
+only what is missing. If the app ends **during step 3**, the original has to be chosen again, because a
+web app cannot keep access to it. That import is listed by name.
+
+Uploads pause while the vault is locked. The uploader would not need it open, but the server asks for
+an unlocked session.
+
+## Noticing changes on the server
+
+Each device keeps an encrypted memory of the records it has seen, and of those deleted. Whenever it
+loads the library it compares. A file that is gone without a proof of deletion is reported as missing.
+A deleted one that is listed again is reported and not shown. The proof is the record itself, sealed
+again as empty under the next revision, which only a holder of the vault key can do. See the
+[limits](threat-model.md#omission-and-rollback).
 
 ## Locking
 
@@ -67,6 +87,9 @@ Uploads and playback postpone the inactivity lock, but never beyond 30 minutes.
 | Cloudflare Workers, D1 and R2       | No fee for downloads, private buckets by default, and a free tier that fits a personal vault                              |
 | Chunks as separate objects          | Resuming and seeking need no multipart state on the server                                                                |
 | 4 MiB chunks                        | 1, 4 and 8 MiB are equally fast, see [benchmarks](testing.md#benchmarks). 4 MiB keeps requests low and seeks short        |
+| Encrypt first, then upload          | The original is read once. After that nothing depends on the network, the photo picker or an open vault                   |
+| Outbox in IndexedDB, not OPFS       | As fast in our measurements (above 400 MB/s), and it also works in private windows, where WebKit has no OPFS              |
+| Four S3 operations and no extras    | Works with any provider. Immutability and progress are kept in D1, not in features that differ                            |
 | Session token in worker memory      | No cookie to steal or replay, and it disappears with the lock                                                             |
 | React Query only for storage status | Keys, PINs and media stay out of query state                                                                              |
 | Own viewer                          | iPhone offers no full screen for anything but the system video player, which would take the film out of the app's control |

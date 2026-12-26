@@ -6,11 +6,12 @@ import type {
   ApiErrorBody,
   AssertionPayload,
   CeremonyResponse,
-  ConfirmedChunksResponse,
+  ConfirmedPartsResponse,
   CreateUploadRequest,
   EnrollBeginRequest,
   EnrollBeginResponse,
   EnrollFinishRequest,
+  PartName,
   PendingUpload,
   RecordEntry,
   RecordsResponse,
@@ -34,7 +35,6 @@ interface RequestOptions {
 }
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
-type FilePart = number | 'manifest' | 'thumbnail'
 
 export class ApiClient {
   #token: string | undefined
@@ -98,25 +98,24 @@ export class ApiClient {
     await this.#send('POST', 'uploads', { json, retry: true, signal })
   }
 
-  async confirmedChunks(fileId: string, signal?: AbortSignal): Promise<Map<number, string>> {
-    const chunks = new Map<number, string>()
-    let cursor: string | null = ''
-    while (cursor !== null) {
-      const query: string = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''
-      const page: ConfirmedChunksResponse = await this.#json(
+  async confirmedParts(fileId: string, signal?: AbortSignal): Promise<Map<string, string>> {
+    const parts = new Map<string, string>()
+    let after: string | null = ''
+    while (after !== null) {
+      const page: ConfirmedPartsResponse = await this.#json(
         'GET',
-        `uploads/${fileId}/chunks${query}`,
+        `uploads/${fileId}/parts?after=${encodeURIComponent(after)}`,
         { retry: true, signal },
       )
-      for (const [index, checksum] of page.chunks) chunks.set(index, checksum)
-      cursor = page.cursor
+      for (const [name, checksum] of page.parts) parts.set(name, checksum)
+      after = page.next
     }
-    return chunks
+    return parts
   }
 
   async putPart(
     fileId: string,
-    part: FilePart,
+    part: PartName,
     bytes: Bytes,
     checksum: Uint8Array,
     signal?: AbortSignal,
@@ -134,7 +133,7 @@ export class ApiClient {
     await this.#send('POST', path, { json: { record }, retry: true, signal })
   }
 
-  async getPart(fileId: string, part: FilePart, signal?: AbortSignal): Promise<Bytes> {
+  async getPart(fileId: string, part: PartName, signal?: AbortSignal): Promise<Bytes> {
     const path = `files/${fileId}/parts/${part}`
     return this.#attempt(true, signal, async () => {
       const response = await this.#once('GET', path, { signal })
@@ -146,8 +145,8 @@ export class ApiClient {
     await this.#send('DELETE', `uploads/${fileId}`, { retry: true })
   }
 
-  async deleteFile(fileId: string, signal?: AbortSignal): Promise<void> {
-    await this.#send('DELETE', `files/${fileId}`, { signal })
+  async deleteFile(fileId: string, record: string): Promise<void> {
+    await this.#send('POST', `files/${fileId}/delete`, { json: { record } })
   }
 
   #keepToken(session: SessionResponse): SessionResponse {

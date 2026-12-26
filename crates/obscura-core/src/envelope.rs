@@ -35,6 +35,8 @@ pub enum Kind {
     WrappedVaultKeyDevice = 6,
     /// The vault key, wrapped by the recovery secret.
     WrappedVaultKeyRecovery = 7,
+    /// What one device remembers about the vault. Never leaves the device.
+    DeviceMemory = 8,
 }
 
 impl TryFrom<u8> for Kind {
@@ -49,6 +51,7 @@ impl TryFrom<u8> for Kind {
             5 => Self::WrappedFileKey,
             6 => Self::WrappedVaultKeyDevice,
             7 => Self::WrappedVaultKeyRecovery,
+            8 => Self::DeviceMemory,
             _ => return Err(Error::InvalidField("kind")),
         })
     }

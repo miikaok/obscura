@@ -6,15 +6,22 @@ import { loadCore } from './core'
 import { VaultEngine } from './engine'
 import { asObscuraError, ObscuraError } from './errors'
 import { hashFile } from './media'
+import { browserOutbox } from './outbox'
 import { type FromWorker, PROGRESS, SIGNAL, type ToWorker } from './rpc'
-import { indexedDbStore, type KdfParams } from './store'
+import { indexedDbMemory, indexedDbStore, type KdfParams } from './store'
 import { startKdfWorker } from './trusted'
 
 const send = (message: FromWorker, transfer: Transferable[] = []) =>
   postMessage(message, { transfer })
 
 const engine = new VaultEngine(
-  { fetch: (url, init) => fetch(url, init), store: indexedDbStore, stretchPin },
+  {
+    fetch: (url, init) => fetch(url, init),
+    store: indexedDbStore,
+    memory: indexedDbMemory,
+    outbox: browserOutbox,
+    stretchPin,
+  },
   (event) => send({ type: 'event', event }),
 )
 const calls = new Map<number, AbortController>()

@@ -10,10 +10,12 @@ The vault treats all of it alike and never looks at the content.
 
 | Attacker | Result |
 | --- | --- |
-| Someone who copies the database and the bucket | Sees ciphertext, sizes and times. Cannot open the vault or test PINs |
+| Someone who copies the whole bucket, or runs the storage | Sees ciphertext, sizes and times. Has nothing to guess: every key is random and none is in there |
+| Someone who copies the database as well | The same. Cannot open the vault or test PINs |
 | Cloudflare, or someone with your Cloudflare account, reading | The same, and your IP address and usage times |
-| The same, changing data | Altered content is detected. Hiding, deleting or restoring old records is **not**, see below |
+| The same, changing data | Altered content is detected. So is hiding files or bringing deleted ones back, on a device that has seen them, see [below](#omission-and-rollback) |
 | The same, **changing the app itself** | **Can steal everything at the next unlock.** See [client delivery](#client-delivery) |
+| Someone with the storage key only | Can read ciphertext and **delete it**. Keep a [backup](deploying.md#recovery) |
 | Someone with your unlocked phone | Needs your PIN and Face ID or passcode once the vault has locked |
 | Someone who knows your phone passcode | Can use the passkey, but still needs the PIN: ten attempts, with growing waits |
 | Someone who takes over your Apple account | May get the synced passkey. Lacks the PIN and this browser's device key |
@@ -25,7 +27,15 @@ The vault treats all of it alike and never looks at the content.
 ## What stays visible to the provider
 
 Number of files, approximate sizes, upload and viewing times, which file is opened (as a random id),
-IP addresses, and when you unlock. The app writes no request logs. Cloudflare keeps its own.
+IP addresses, and when you unlock. The app writes no request logs. Cloudflare keeps its own. A separate
+storage provider sees sizes, times and random names, but not your IP address, because only the server
+talks to it.
+
+## What waits on the device
+
+Imports that are not uploaded yet stay in the browser's storage, encrypted, also while the vault is
+locked. Someone who copies that storage learns how many there are and their approximate sizes. If the
+browser data is deleted before the upload ends, those items are gone. Keep the originals until then.
 
 ## Client delivery
 
@@ -46,18 +56,28 @@ own build. None of this protects a visitor who is served something else on purpo
 | The device key is guarded by the browser, not by hardware | Software with full device access could use it | Secure Enclave, unusable without Face ID or passcode |
 | The code comes from the server on each update | See above | Signed and reviewed releases |
 | iOS decides when to take the app switcher picture | The cover goes up on the first event that announces leaving. **Must be checked on your iPhone** | A documented moment before the picture is taken |
-| No uploads in the background | A large import needs the app open. It resumes later | Background transfers |
+| No uploads in the background | An upload needs the app open and unlocked. It goes on at the next unlock | Background transfers |
 | Third-party keyboards and screenshots | The PIN uses its own keypad. The recovery phrase uses the system keyboard. Screenshots cannot be blocked | The system keyboard can be enforced |
 | Safari can evict storage of sites that are not on the Home Screen | You may need the recovery phrase | Keychain |
 | The photo picker may convert | iOS can hand over JPEG instead of HEIC, or a re-encoded film. Obscura keeps exactly what it receives, which is not always the camera original | Direct access to originals |
 
+## Omission and rollback
+
+Each device remembers, encrypted, which files it has seen and which were deleted. The app warns when
+the server leaves one out or lists a deleted one again. What it cannot notice:
+
+- anything on a device that has just been recovered and remembers nothing yet
+- a file that another device added and this one has never seen
+- changes that you confirm with "Accept what the server has"
+- in two open windows at once, what only the other one saw
+
+A warning says that something is wrong. It does not bring a file back.
+
 ## Known gaps in version 1
 
-- **Omission and rollback.** The server can hide a file, or present a deleted one or an older state,
-  without the app noticing. A signed list of all records would close this. It belongs in version 2.
 - **No replacement for the recovery phrase.** If it leaks, export and start over.
-- **Deleted data.** D1 keeps a 7-day history, so encrypted records can be restored for a week. R2
-  objects are gone at once. Deleting does not reach copies someone made earlier.
+- **Deleted data.** D1 keeps a 7-day history, so encrypted records can be restored for a week. The
+  objects are gone at once, unless the bucket keeps old versions. Deleting does not reach copies someone made earlier.
 - **Using up the free tier.** Anyone can send 100,000 requests and make the vault unreachable until
   midnight UTC. Nothing leaks. The remedy is in [Deploying](deploying.md#before-you-store-anything-real).
 - **Exports are not encrypted.** They land in Photos or Files, may sync to iCloud, and are outside

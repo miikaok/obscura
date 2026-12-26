@@ -11,11 +11,13 @@ import {
   expect,
   filmFile,
   fixture,
+  holdEncryption,
   type Observed,
   openApp,
   readPhrase,
   reveal,
   SETUP_CODE,
+  settled,
   tapControl,
   test,
   tiles,
@@ -59,7 +61,7 @@ function photographer(page: Page, observed: Observed, project: string, prefix: s
   }
 }
 
-test('every screen', async ({ page, observed }, info) => {
+test('every screen', async ({ page, observed, network }, info) => {
   const shoot = photographer(page, observed, info.project.name, '')
   await openApp(page)
   await shoot('welcome')
@@ -89,11 +91,14 @@ test('every screen', async ({ page, observed }, info) => {
   await shoot('empty')
 
   const names = ['room', 'stairs', 'dunes', 'arches', 'stones', 'sea']
+  network.holdAfter(6)
   await chooseFiles(page, [...names, ...names, 'dunes', 'sea'].map(fixture))
-  await expect(page.getByText(/^Importing \d+ items$/)).toBeVisible()
-  await shoot('importing')
   await expect(tiles(page)).toHaveCount(14)
-  await expect(page.getByText(/^Importing/)).toBeHidden()
+  await expect(page.getByText(/^Uploading \d+ items$/)).toBeVisible()
+  await expect(page.locator('#app li img')).toHaveCount(14)
+  await shoot('uploading')
+  network.release()
+  await settled(page)
   await shoot('library')
 
   await tiles(page).nth(3).click()
@@ -134,27 +139,42 @@ test('every screen', async ({ page, observed }, info) => {
 test('difficult states', async ({ page, observed, network }, info) => {
   const shoot = photographer(page, observed, info.project.name, 'x')
   const path = filmFile(info)
-  const name = 'IMG_0412.MOV'
 
   await createVault(page)
   network.holdAfter(6)
   await chooseFiles(page, path)
   await expect.poll(() => network.chunkUploads.length).toBeGreaterThan(6)
-  await page.getByRole('button', { name: /Importing 1 item/ }).click()
+  await page.getByRole('button', { name: /Uploading 1 item/ }).click()
+  await holdEncryption(page)
+  await page.goBack()
+  await chooseFiles(page, fixture('sea'))
+  await page.getByRole('button', { name: /Encrypting 1 item/ }).click()
   await shoot('import-running')
   await page.reload()
-  network.release()
   await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible()
   await enterPin(page)
-  await expect(page.getByText('One import to finish')).toBeVisible()
-  await page.getByRole('button', { name: /One import to finish/ }).click()
+  await page.getByRole('button', { name: /Uploading 1 item/ }).click()
   await shoot('import-interrupted')
-  await page.getByLabel(`Original of ${name}`).setInputFiles(path)
-  await expect(page.getByText('Everything is imported.')).toBeVisible({ timeout: 30_000 })
+  network.release()
+  await page.getByLabel('Original of sea.jpg').setInputFiles(fixture('sea'))
+  await expect(page.getByText('Everything is in the vault.')).toBeVisible({ timeout: 30_000 })
   await page.goBack()
-  await chooseFiles(page, ['sea', 'arches', 'stones', 'dunes', 'stairs'].map(fixture))
+  await chooseFiles(page, ['arches', 'stones', 'dunes', 'stairs'].map(fixture))
   await expect(tiles(page)).toHaveCount(6)
-  await expect(page.getByText(/^Importing/)).toBeHidden()
+  await settled(page)
+
+  network.rewrite = ({ path }, body) =>
+    path.startsWith('/api/records') ? '{"records":[],"next":null}' : body
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  await unlock(page)
+  await shoot('missing')
+  await page.getByRole('button', { name: /^6 items you did not delete are missing/ }).click()
+  await shoot('changed-on-the-server')
+  network.rewrite = undefined
+  await page.getByRole('button', { name: 'Check again' }).click()
+  await expect(page.getByText('The server and this device agree.')).toBeVisible()
+  await page.goBack()
+  await expect(tiles(page)).toHaveCount(6)
 
   await page.getByRole('button', { name: /^Video/ }).click()
   await expect

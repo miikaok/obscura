@@ -85,6 +85,16 @@ fn build() -> Value {
     let aad = record_aad(&vault_id, &record_id, 1);
     record_object.extend(gcm_seal(&record_key, &record_nonce, &aad, &record_plain));
 
+    // A deleted item: nothing, sealed as the revision after the last one.
+    let mut deleted = Envelope::new(Kind::Record, wrap_nonce).header().to_vec();
+    let aad = record_aad(&vault_id, &record_id, 2);
+    deleted.extend(gcm_seal(&record_key, &wrap_nonce, &aad, &[]));
+
+    // What a device remembers. Its content is private to the client.
+    let memory_key = derive(&vault_key, &vault_id, KeyLabel::VaultMemory);
+    let mut memory = Envelope::new(Kind::DeviceMemory, wrap_nonce).header().to_vec();
+    memory.extend(gcm_seal(&memory_key, &wrap_nonce, &device_memory_aad(&vault_id), b"{}"));
+
     // Unlock: PIN, browser-held device key, passkey PRF output and server share.
     let (salt, device_key) = ([0xc1; 32], [0xc2; 32]);
     let (prf_output, server_share) = ([0xc3; 32], [0xc4; 32]);
@@ -144,6 +154,7 @@ fn build() -> Value {
         "vault": {
             "vault_id": hex(&vault_id), "vault_key": hex(&vault_key),
             "record_key": hex(&record_key), "file_wrap_key": hex(&wrap_key),
+            "memory_key": hex(&memory_key),
         },
         "file": {
             "file_id": hex(&file_id), "version": 1, "file_key": hex(&file_key),
@@ -161,7 +172,9 @@ fn build() -> Value {
             "record_id": hex(&record_id), "revision": 1, "nonce": hex(&record_nonce),
             "plaintext": hex(&record_plain), "sealed": hex(&record_object),
             "name": record.name, "parent": hex(&[0xbb; 16]), "created_ms": record.created_ms,
+            "deleted_revision": 2, "sealed_deletion": hex(&deleted),
         },
+        "memory": { "nonce": hex(&wrap_nonce), "plaintext": hex(b"{}"), "sealed": hex(&memory) },
         "unlock": {
             "enrollment_id": hex(&enrollment_id), "pin": "493817", "salt": hex(&salt),
             "argon2id": { "memory_kib": params.memory_kib, "passes": params.passes, "lanes": params.lanes },
