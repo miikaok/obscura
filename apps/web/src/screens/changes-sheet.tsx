@@ -1,6 +1,6 @@
 import type { Remembered } from '@obscura/sdk'
 import { useMutation } from '@tanstack/react-query'
-import { closeLayer } from '../app/layers'
+import { closeLayer, openLayer } from '../app/layers'
 import { useSession } from '../app/vault-session'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
@@ -12,13 +12,36 @@ import { useStore } from '../lib/store'
 export function StorageChanges() {
   const session = useSession()
   const { missing, returned } = useStore(session.library)
+  const local = useStore(session.local)
   const accept = useMutation({
     mutationFn: () => session.acceptChanges(),
     onSuccess: () => closeLayer(),
   })
   const check = useMutation({ mutationFn: () => session.refresh() })
   if (!missing.length && !returned.length) {
-    return <p className="py-6 text-[1.0625rem] text-muted">The storage and this device agree.</p>
+    return (
+      <p className="py-6 text-[1.0625rem] text-muted">
+        {local ? 'Everything is here.' : 'The storage and this device agree.'}
+      </p>
+    )
+  }
+  if (local) {
+    return (
+      <div className="flex flex-col gap-6">
+        <Items
+          title="Missing"
+          text="These were in the vault, and you did not delete them. The browser lost them, for example when space ran out."
+          items={missing}
+        />
+        {accept.isError && <ErrorText>{messageFor(accept.error)}</ErrorText>}
+        <div className="flex flex-col gap-2">
+          <Button onClick={() => openLayer({ type: 'restore' })}>Restore from a backup</Button>
+          <Button variant="danger" disabled={accept.isPending} onClick={() => accept.mutate()}>
+            Forget them
+          </Button>
+        </div>
+      </div>
+    )
   }
   return (
     <div className="flex flex-col gap-6">

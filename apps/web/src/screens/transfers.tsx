@@ -9,13 +9,12 @@ import { useSession } from '../app/vault-session'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
 import { Progress } from '../components/ui/progress'
-import { formatBytes } from '../lib/format'
+import { count, formatBytes } from '../lib/format'
 import { messageFor } from '../lib/messages'
 import { useStore } from '../lib/store'
 import { ACCEPT } from '../media/describe'
 
 const fraction = (done: number, total: number) => (total ? done / total : 0)
-const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
 /** Imports that no queue entry covers, because the app was closed or locked. */
 function useUnfinished(): UnfinishedImport[] {
@@ -92,7 +91,9 @@ export function TransferTray() {
 }
 
 export function TransferList() {
-  const list = useStore(useSession().transfers.list)
+  const { transfers, local } = useSession()
+  const list = useStore(transfers.list)
+  const onlyLocal = useStore(local)
   const unfinished = useUnfinished()
   if (!list.length && !unfinished.length) {
     return <p className="py-6 text-[1.0625rem] text-muted">Everything is in the vault.</p>
@@ -100,8 +101,9 @@ export function TransferList() {
   return (
     <>
       <p className="text-[0.9375rem] leading-snug text-muted">
-        Files are encrypted on this device, then uploaded. Keep the originals until both are done.
-        If the vault locks, the upload goes on after the next unlock.
+        {onlyLocal
+          ? 'Files are encrypted onto this device. Keep the originals until you have a backup.'
+          : 'Files are encrypted on this device, then uploaded. Keep the originals until both are done. If the vault locks, the upload goes on after the next unlock.'}
       </p>
       <ul className="mt-2 divide-y divide-line">
         {list.map((entry) => (
@@ -166,6 +168,12 @@ function Running({ entry }: { entry: Transfer }) {
   )
 }
 
+const explanations: Record<UnfinishedImport['place'], string> = {
+  here: 'The vault locked before this was encrypted. Choose the file again.',
+  backup: 'The vault locked before this was restored. Restore the backup again.',
+  elsewhere: 'Another device is uploading this, or stopped before it was done.',
+}
+
 function Unfinished({ entry }: { entry: UnfinishedImport }) {
   const session = useSession()
   const picker = useRef<HTMLInputElement>(null)
@@ -175,9 +183,7 @@ function Unfinished({ entry }: { entry: UnfinishedImport }) {
     <li className="py-4">
       <p className="truncate text-[1.0625rem]">{entry.name}</p>
       <p className="tabular mt-0.5 text-[0.9375rem] leading-snug text-muted">
-        {here
-          ? 'The vault locked before this was encrypted. Choose the file again.'
-          : 'Another device is uploading this, or stopped before it was done.'}
+        {explanations[entry.place]}
       </p>
       {failure && <ErrorText className="mt-2">{failure}</ErrorText>}
       <div className="mt-3 flex gap-2">
@@ -191,6 +197,11 @@ function Unfinished({ entry }: { entry: UnfinishedImport }) {
             }}
           >
             Choose again
+          </Button>
+        )}
+        {entry.place === 'backup' && (
+          <Button size="small" onClick={() => openLayer({ type: 'restore' })}>
+            Choose the backup
           </Button>
         )}
         <Button

@@ -1,7 +1,8 @@
 # Architecture
 
 Obscura has **no server of its own**. The app is a set of static files, and it talks directly to a
-storage bucket that you own.
+storage bucket that you own. A vault can also be [kept on the device only](on-this-device.md). The right side of
+this picture is then never used.
 
 ```
  iPhone: Safari or Home Screen app
@@ -65,6 +66,10 @@ only what is missing. If the app ends **during step 3**, the original has to be 
 web app cannot keep access to it. That import is listed by name.
 
 Uploads pause while the vault is locked, because the storage key is locked away with it.
+
+**In a vault on the device only, step 3 is the last one.** The outbox is then the storage, and stays. That is why a
+bucket can be added later: the uploads simply begin. Backups are written from the outbox too, without decrypting
+anything.
 
 ## Several devices without a referee
 

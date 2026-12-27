@@ -13,6 +13,7 @@ import {
   expect,
   fixture,
   holdEncryption,
+  inBucket,
   installPasskeys,
   openApp,
   STORAGE_KEY,
@@ -250,6 +251,7 @@ test('the recovery phrase opens the vault elsewhere, and a deleted key shuts a d
     await second.getByLabel(/All 24 words/).fill(words)
     await second.getByRole('button', { name: 'Continue' }).click()
   }
+  await inBucket(second).click()
   await enterStorageKey(second)
   await submit(phrase)
   await expect(second.getByText(/^The storage did not accept this key/)).toBeVisible()

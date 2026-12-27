@@ -1,3 +1,5 @@
+export const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`
+
 const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
 
 export function formatBytes(bytes: number): string {

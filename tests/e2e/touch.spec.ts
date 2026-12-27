@@ -7,6 +7,7 @@ import {
   enterStorageKey,
   expect,
   filmFile,
+  inBucket,
   openApp,
   PIN,
   tapControl,
@@ -72,6 +73,7 @@ test('labels cannot be selected, a field can', async ({ page }) => {
   expect(await selected()).toBe('Obscura')
   await page.reload()
   await page.getByRole('button', { name: 'I have a recovery phrase' }).click()
+  await inBucket(page).click()
   await enterStorageKey(page)
   const field = page.getByLabel(/All 24 words/)
   await field.fill('abandon')

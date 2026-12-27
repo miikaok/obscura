@@ -109,6 +109,7 @@ At another provider its prices apply instead. Check what reading costs: many cha
 | Deleted the app or cleared Safari | Recover. The files are untouched, except imports that were not uploaded yet |
 | The storage key expired or was deleted | Settings, Replace the storage key. The vault still opens |
 | Lost the words, but the device still opens | Export everything now, then start a new vault |
+| Lost a device with a [vault of its own](on-this-device.md) | Recover from the backup files. Without them, **the files are gone** |
 | Lost **both** the device access and the words | **The files are gone.** No one can restore them |
 | A bad deployment | `npx wrangler rollback`, or deploy an earlier commit |
 | Deleted bucket or files | Only your own copy helps |

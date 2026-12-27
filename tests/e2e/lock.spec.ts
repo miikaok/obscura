@@ -229,5 +229,5 @@ test('after the tenth wrong PIN only the recovery phrase helps', async ({ page }
   await expect(page.getByRole('heading', { name: 'This device lost access' })).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: 'I have a recovery phrase' }).click()
-  await expect(page.getByRole('heading', { name: 'Enter the storage key' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Where is your vault?' })).toBeVisible()
 })

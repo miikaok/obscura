@@ -7,6 +7,49 @@ for.** None found a way to the plaintext or the vault key without the factors.
 The first reviews below are about an earlier version with a server of its own. That server is gone, and
 with it the findings that concern only it. They stay here for the record.
 
+## A vault on the device only, and backups (27 December 2026)
+
+One reviewer, with the requirements but without our opinion of the code. No way to keys, names or contents, and no
+request to a storage from such a vault. But thirteen findings, several about the only copy of a photo. All were fixed
+before this version was published. The tests are in [`local.test.ts`](../packages/sdk/tests/local.test.ts) and
+[`local.spec.ts`](../tests/e2e/local.spec.ts).
+
+| Finding | Severity |
+| --- | --- |
+| Two windows could each create a vault. The later one overwrote what the recovery phrase of the earlier one needs, and its photos were lost for good | **Critical** |
+| A backup file that was cut off passed the check if a good one had been checked before | High |
+| After a backup of new items only, the app said that this file held everything | High |
+| Two backups of the same day had the same file name, so saving the second could replace the first | High |
+| Adding a bucket removed restored items without a word if the bucket had a proof of their deletion | High |
+| Items damaged on the device counted as "in the vault already" and were not repaired by a restore | High |
+| A restore did not notice a missing file of a backup, nor an end filled with zeros | Medium |
+| Two windows that restored the same backup could remove each other's result | Medium |
+| A window that did not know that another one had added a bucket deleted items only on the device, and called uploaded ones damaged | Medium |
+| Recovering another vault from a bucket took the place of the vault on the device without a warning | Medium |
+| A lock in the middle of a deletion, or a deletion in another window, looked like a loss | Medium |
+| A vault opened from a backup never asked the browser to keep its data (not covered by a test) | Medium |
+| Smaller ones: no way to repeat a restore after adding a bucket, an empty tile after deleting and restoring, a damaged copy taken instead of a good one | Low |
+
+The same reviewer then checked the fixes. The thirteen were gone as described, but there were nine more findings and some smaller
+ones. Those are fixed and tested as well:
+
+| Finding | Severity |
+| --- | --- |
+| After adding a bucket, the copy on the device was deleted as soon as the bucket listed the item, even if it had lost a part of it | High |
+| A deletion that failed was carried out later, although the user had kept the item | Medium |
+| If another device had deleted an item in the bucket, adding that bucket deleted the original on this device without a word | Medium |
+| An item whose record was damaged could not be restored | Medium |
+| The check called a backup unreliable if its items had been deleted from the vault, although it was the last copy | Medium |
+| A new vault could shut out uploads of an earlier one that had never finished | Low to medium |
+| A deletion proof from a bucket could remove a restored item later | Low |
+| A restore did not notice what a bucket had lost | Low |
+| A restore could check what a viewer still held in memory instead of what it had written | Low |
+
+Nobody has reviewed these last fixes again. The reviewer worked with the simulated storage and browser, not with a real iPhone.
+
+Our own tests found another one, which also concerned vaults with a bucket: a file of the app that was missing for a moment was
+answered with an error that the browser was told to keep for a year. That instruction is gone.
+
 ## Without a server (26 December 2026)
 
 One reviewer, with the requirements but without our opinion of the code. No way to keys, names or the

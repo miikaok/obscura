@@ -76,9 +76,9 @@ describe('someone who tries PINs in the app', () => {
     for (const pin of ['111111', '222222', '333333']) {
       await expect(device.unlock(pin)).rejects.toMatchObject({ code: 'pin_incorrect' })
     }
-    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 3 })
+    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 3, local: false })
     device.lock()
-    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 0 })
+    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 0, local: false })
   })
 
   it('does not lock the owner out for longer by setting the clock back', () => {

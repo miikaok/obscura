@@ -12,6 +12,7 @@ The vault treats all of it alike and never looks at the content.
 | --- | --- |
 | Someone who copies the whole bucket, or runs the storage | Sees ciphertext, sizes and times. Has nothing to guess: every key is random or needs the recovery phrase |
 | The same, changing data | Altered content is detected. So is hiding files or bringing deleted ones back, on a device that has seen them, see [below](#omission-and-rollback) |
+| Someone who finds a backup file | The same as someone who copies the bucket |
 | Someone with a storage key | The same, and can **delete everything**. Keep a [second copy](deploying.md#a-second-copy) |
 | Whoever controls the hosting, **changing the app itself** | **Can steal everything at the next unlock.** See [client delivery](#client-delivery) |
 | Someone with your unlocked phone | Needs your PIN and Face ID or passcode once the vault has locked |
@@ -19,7 +20,7 @@ The vault treats all of it alike and never looks at the content.
 | A forensic laboratory with your **unlocked** phone or its passcode | **Should be expected to find the PIN and open the vault**, see [the PIN limit](pin-limit.md) |
 | The same with your **locked** phone | Has to get past the iPhone itself first. [Set it up for that](pin-limit.md#what-to-do) |
 | Someone who takes over your Apple account | May get the synced passkey. Lacks the PIN and this browser's device key |
-| Someone who finds the recovery phrase | **Opens the vault**, if they can also read the bucket |
+| Someone who finds the recovery phrase | **Opens the vault**, if they can also read the bucket, a backup file or the storage of your browser |
 | Malware with full access to the phone | Not protected |
 | A malicious website | Cannot reach the vault. The bucket accepts browser requests from the app only, and nothing can be framed |
 | Someone on the network | Sees that you use this address and this storage provider. TLS protects the rest, and the content is encrypted beneath it |
@@ -31,6 +32,8 @@ opened (as a random name), which storage key was used, and **your IP address**. 
 app:** your IP address and when you load it. Most providers keep logs of their own.
 
 ## What waits on the device
+
+In a [vault on the device only](on-this-device.md), everything below holds for the whole vault, for good.
 
 Imports that are not uploaded yet stay in the browser's storage, encrypted, also while the vault is
 locked. So do the sealed records of the library and the storage key. Someone who copies that storage
@@ -59,7 +62,7 @@ own build. None of this protects a visitor who is served something else on purpo
 | No uploads in the background | An upload needs the app open and unlocked. It goes on at the next unlock | Background transfers |
 | The PIN limit is a number in the browser's storage | Whoever can write that storage can reset it. See [the PIN limit](pin-limit.md) | The Secure Enclave can tie a key to Face ID or the passcode |
 | Third-party keyboards and screenshots | The PIN uses its own keypad. The recovery phrase uses the system keyboard. Screenshots cannot be blocked | The system keyboard can be enforced |
-| Safari can evict storage of sites that are not on the Home Screen | You may need the recovery phrase | Keychain |
+| The browser can delete what a web app stores | You may need the recovery phrase. A vault on the device only **is lost** without a backup | Files that the system never clears, and that iPhone backups include |
 | The photo picker may convert | iOS can hand over JPEG instead of HEIC, or a re-encoded film. Obscura keeps exactly what it receives, which is not always the camera original | Direct access to originals |
 
 ## Omission and rollback
@@ -82,7 +85,7 @@ A warning says that something is wrong. It does not bring a file back.
 - **Locking out a phone happens at the provider**, by deleting its storage key. Obscura cannot do it.
 - **Only the app enforces the size limit.** Someone with a storage key can fill the bucket at your cost.
 - **Exports are not encrypted.** They land in Photos or Files, may sync to iCloud, and are outside
-  the vault's control.
+  the vault's control. Backup files are encrypted.
 
 ## When to go native
 

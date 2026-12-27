@@ -26,7 +26,7 @@ export const Revision = {
 } as const
 export type Revision = (typeof Revision)[keyof typeof Revision]
 
-const VAULT = 'vault'
+export const VAULT = 'vault'
 const ID_BYTES = 16
 
 /** How a vault introduces itself. Opens only with the recovery phrase. */
@@ -34,6 +34,54 @@ export interface VaultHeader {
   vaultId: Bytes
   recoveryId: Bytes
   wrappedVaultKey: Bytes
+}
+
+export const encodeVaultHeader = ({ vaultId, recoveryId, wrappedVaultKey }: VaultHeader): Bytes =>
+  concat(vaultId, recoveryId, wrappedVaultKey)
+
+export function parseVaultHeader(object: Bytes): VaultHeader {
+  if (object.length <= 2 * ID_BYTES) throw new ObscuraError('integrity')
+  return {
+    vaultId: object.slice(0, ID_BYTES),
+    recoveryId: object.slice(ID_BYTES, 2 * ID_BYTES),
+    wrappedVaultKey: object.slice(2 * ID_BYTES),
+  }
+}
+
+/** Names of the objects that a vault's items consist of. */
+export function objectNames(vaultId: Bytes) {
+  const root = toBase64Url(vaultId)
+  const part = (name: PartName) => (typeof name === 'number' ? String(name).padStart(5, '0') : name)
+  return {
+    root: `${root}/`,
+    records: `${root}/records/`,
+    /** Without a revision: what the names of all of them start with. */
+    record: (id: Base64Url, revision?: Revision) => `${root}/records/${id}.${revision ?? ''}`,
+    /** Without a name: what the names of all parts start with. */
+    part: (id: Base64Url, name?: PartName) =>
+      `${root}/files/${id}/${name === undefined ? '' : part(name)}`,
+  }
+}
+
+interface ObjectName {
+  id: Base64Url
+  revision?: Revision
+  part?: PartName
+}
+
+const RECORD = /^records\/([\w-]{22})\.([0-3])$/
+const PART = /^files\/([\w-]{22})\/(\d{5}|manifest|thumbnail)$/
+
+/** What an object is, or undefined if it is none of this vault's. */
+export function parseName(name: string, vaultId: Bytes): ObjectName | undefined {
+  const { root } = objectNames(vaultId)
+  if (!name.startsWith(root)) return undefined
+  const rest = name.slice(root.length)
+  const [, recordId, revision] = RECORD.exec(rest) ?? []
+  if (recordId) return { id: recordId, revision: Number(revision) as Revision }
+  const [, id, part] = PART.exec(rest) ?? []
+  if (!id || !part) return undefined
+  return { id, part: part === 'manifest' || part === 'thumbnail' ? part : Number(part) }
 }
 
 export async function readVaultHeader(bucket: Bucket): Promise<VaultHeader | undefined> {
@@ -44,17 +92,12 @@ export async function readVaultHeader(bucket: Bucket): Promise<VaultHeader | und
     if (error instanceof ObscuraError && error.code === 'not_found') return undefined
     throw error
   }
-  if (object.length <= 2 * ID_BYTES) throw new ObscuraError('integrity')
-  return {
-    vaultId: object.slice(0, ID_BYTES),
-    recoveryId: object.slice(ID_BYTES, 2 * ID_BYTES),
-    wrappedVaultKey: object.slice(2 * ID_BYTES),
-  }
+  return parseVaultHeader(object)
 }
 
 /** Never replaces a vault. Can be repeated when the answer got lost. */
 export async function writeVaultHeader(bucket: Bucket, header: VaultHeader): Promise<void> {
-  const object = concat(header.vaultId, header.recoveryId, header.wrappedVaultKey)
+  const object = encodeVaultHeader(header)
   const taken = async () => {
     const existing = await readVaultHeader(bucket)
     if (!existing) return false
@@ -88,59 +131,51 @@ export async function checkAccess(bucket: Bucket): Promise<void> {
 export type Revisions = Map<number, number>
 
 export class VaultFolder {
-  readonly #root: string
+  readonly #names: ReturnType<typeof objectNames>
 
   constructor(
     private readonly bucket: Bucket,
-    vaultId: Bytes,
+    private readonly vaultId: Bytes,
   ) {
-    this.#root = toBase64Url(vaultId)
+    this.#names = objectNames(vaultId)
   }
-
-  #record = (id: string, revision: number) => `${this.#root}/records/${id}.${revision}`
-  #part = (id: string, name: PartName | '') =>
-    `${this.#root}/files/${id}/${typeof name === 'number' ? String(name).padStart(5, '0') : name}`
 
   putRecord = (id: string, revision: Revision, sealed: Base64Url, signal?: AbortSignal) =>
-    this.bucket.put(this.#record(id, revision), fromBase64Url(sealed), { signal })
+    this.bucket.put(this.#names.record(id, revision), fromBase64Url(sealed), { signal })
   getRecord = (id: string, revision: Revision, signal?: AbortSignal) =>
-    this.bucket.get(this.#record(id, revision), signal)
-  removeRecord = (id: string, revision: Revision) => this.bucket.remove(this.#record(id, revision))
+    this.bucket.get(this.#names.record(id, revision), signal)
+  removeRecord = (id: string, revision: Revision) =>
+    this.bucket.remove(this.#names.record(id, revision))
 
   async revisions(id: string, signal?: AbortSignal): Promise<Revisions> {
-    return (
-      this.#sort(await this.bucket.list(this.#record(id, 0).slice(0, -1), signal)).get(id) ??
-      new Map()
-    )
+    return (await this.#records(this.#names.record(id), signal)).get(id) ?? new Map()
   }
 
-  async records(signal?: AbortSignal): Promise<Map<string, Revisions>> {
-    return this.#sort(await this.bucket.list(`${this.#root}/records/`, signal))
-  }
+  records = (signal?: AbortSignal): Promise<Map<string, Revisions>> =>
+    this.#records(this.#names.records, signal)
 
-  #sort(objects: Map<string, number>): Map<string, Revisions> {
+  async #records(prefix: string, signal?: AbortSignal): Promise<Map<string, Revisions>> {
     const records = new Map<string, Revisions>()
-    for (const [key, size] of objects) {
-      const [, id, revision] = /\/records\/([\w-]{22})\.([0-3])$/.exec(key) ?? []
-      if (!id) continue
+    for (const [name, size] of await this.bucket.list(prefix, signal)) {
+      const { id, revision } = parseName(name, this.vaultId) ?? {}
+      if (!id || revision === undefined) continue
       const revisions = records.get(id) ?? new Map<number, number>()
-      records.set(id, revisions.set(Number(revision), size))
+      records.set(id, revisions.set(revision, size))
     }
     return records
   }
 
   putPart = (id: string, name: PartName, part: Bytes, hash: Bytes, signal?: AbortSignal) =>
-    this.bucket.put(this.#part(id, name), part, { hash, signal })
+    this.bucket.put(this.#names.part(id, name), part, { hash, signal })
   getPart = (id: string, name: PartName, signal?: AbortSignal) =>
-    this.bucket.get(this.#part(id, name), signal)
+    this.bucket.get(this.#names.part(id, name), signal)
 
   /** Sizes of the parts of one item, by name. */
   async parts(id: string, signal?: AbortSignal): Promise<Map<PartName, number>> {
     const parts = new Map<PartName, number>()
-    for (const [key, size] of await this.bucket.list(this.#part(id, ''), signal)) {
-      const name = /\/(\d{5}|manifest|thumbnail)$/.exec(key)?.[1]
-      if (!name) continue
-      parts.set(name === 'manifest' || name === 'thumbnail' ? name : Number(name), size)
+    for (const [name, size] of await this.bucket.list(this.#names.part(id), signal)) {
+      const { part } = parseName(name, this.vaultId) ?? {}
+      if (part !== undefined) parts.set(part, size)
     }
     return parts
   }
@@ -149,17 +184,17 @@ export class VaultFolder {
   async usage(signal?: AbortSignal): Promise<{ bytes: number; ids: Set<string> }> {
     const ids = new Set<string>()
     let bytes = 0
-    for (const [key, size] of await this.bucket.list(`${this.#root}/`, signal)) {
+    for (const [name, size] of await this.bucket.list(this.#names.root, signal)) {
       bytes += size
-      const id = /\/files\/([\w-]{22})\//.exec(key)?.[1]
-      if (id) ids.add(id)
+      const { id, part } = parseName(name, this.vaultId) ?? {}
+      if (id && part !== undefined) ids.add(id)
     }
     return { bytes, ids }
   }
 
   async removeParts(id: string): Promise<void> {
     const names = [...(await this.parts(id)).keys()]
-    await forEach(names, (name) => this.bucket.remove(this.#part(id, name)))
+    await forEach(names, (name) => this.bucket.remove(this.#names.part(id, name)))
   }
 }
 

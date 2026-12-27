@@ -17,6 +17,8 @@ export type ErrorCode =
   | 'invalid_recovery_phrase'
   | 'recovery_rejected'
   | 'vault_exists'
+  /** This device keeps a vault already, or what is left of one. */
+  | 'device_in_use'
   /** The storage works, but there is no vault in it. */
   | 'vault_missing'
   /** The storage does not accept the access key, or not for this operation. */
@@ -45,6 +47,10 @@ export type ErrorCode =
   | 'device_full'
   /** The browser lost or damaged an encrypted copy before it was uploaded. */
   | 'local_copy_damaged'
+  /** Not a backup, or damaged at its very beginning. */
+  | 'backup_invalid'
+  /** A backup of some other vault. */
+  | 'backup_foreign'
   /** Data from the storage failed authentication or an integrity check. */
   | 'integrity'
   | 'unexpected'

@@ -1,14 +1,21 @@
 // Everything the page holds while the vault is open. Created on unlock, thrown
 // away on lock. Decrypted names and media stay in here; the query cache only
 // ever sees counts and flags.
-import type { ExportResult, Item, Library, Vault } from '@obscura/sdk'
+import type { ExportResult, Item, Library, StorageSettings, Vault } from '@obscura/sdk'
 import { QueryClient } from '@tanstack/react-query'
 import { createContext, use } from 'react'
 import { Store } from '../lib/store'
 import { Activity } from './activity'
 import { TransferQueue } from './transfers'
 
-const nothing: Library = { items: [], unfinished: [], damaged: 0, missing: [], returned: [] }
+const nothing: Library = {
+  local: false,
+  items: [],
+  unfinished: [],
+  damaged: 0,
+  missing: [],
+  returned: [],
+}
 const byDate = (a: Item, b: Item) => b.createdMs - a.createdMs
 
 export class VaultSession {
@@ -22,14 +29,48 @@ export class VaultSession {
   /** Object URLs of decrypted thumbnails, by file. */
   readonly thumbnails = new Store<ReadonlyMap<string, string>>(new Map())
   readonly transfers: TransferQueue
+  /** Whether the vault is kept on this device only. */
+  readonly local: Store<boolean>
   readonly activity = new Activity()
   /** The latest streamed export of each file. A missing entry means not started. */
   readonly exports = new Store<ReadonlyMap<string, ExportResult>>(new Map())
   /** By token, because a file can be exported again while it is. */
   readonly #exportEnds = new Map<string, () => void>()
 
-  constructor(readonly vault: Vault) {
+  constructor(
+    readonly vault: Vault,
+    private backup?: File[],
+  ) {
+    this.local = new Store(vault.info.local)
     this.transfers = new TransferQueue(this)
+    if (vault.info.local) this.keep()
+  }
+
+  /** Asks the browser not to clear what is only here when space runs low. */
+  keep(): void {
+    void navigator.storage
+      ?.persist?.()
+      .then(() => this.queries.invalidateQueries({ queryKey: ['persisted'] }))
+      .catch(() => {})
+  }
+
+  get hasBackup(): boolean {
+    return this.backup !== undefined
+  }
+
+  /** The backup this vault was opened from. Handed out once. */
+  takeBackup(): File[] | undefined {
+    const { backup } = this
+    this.backup = undefined
+    return backup
+  }
+
+  /** The items stay on this device until each of them has been uploaded. */
+  async connectStorage(settings: StorageSettings): Promise<void> {
+    await this.vault.connectStorage(settings)
+    this.local.set(false)
+    await this.refresh()
+    await this.queries.invalidateQueries({ queryKey: ['vault'] })
   }
 
   refresh = (): Promise<void> => this.queries.invalidateQueries({ queryKey: ['library'] })
@@ -39,6 +80,11 @@ export class VaultSession {
     this.vault.signal.throwIfAborted()
     library.items.sort(byDate)
     this.library.set(library)
+    if (library.local !== this.local.get()) {
+      // Another window has added a storage.
+      this.local.set(library.local)
+      void this.queries.invalidateQueries({ queryKey: ['vault'] })
+    }
     this.transfers.continueWith(library.items.filter((item) => item.onlyHere))
     return 'ready'
   }
@@ -67,6 +113,8 @@ export class VaultSession {
       ...current,
       items: current.items.filter((item) => item.fileId !== fileId),
     }))
+    // Restored from a backup, it needs a new one.
+    this.queries.removeQueries({ queryKey: ['thumbnail', fileId] })
     const url = this.thumbnails.get().get(fileId)
     if (!url) return
     this.vault.revokeUrl(url)
@@ -128,6 +176,7 @@ export class VaultSession {
 
   dispose(): void {
     this.activity.end()
+    this.backup = undefined
     this.transfers.dispose()
     this.queries.cancelQueries()
     this.queries.clear()

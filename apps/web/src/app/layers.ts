@@ -9,7 +9,10 @@ export type Layer =
   | { type: 'transfers' }
   | { type: 'changes' }
   | { type: 'settings' }
-  | { type: 'storage-key' }
+  /** `first`: for a vault that has been on this device only. */
+  | { type: 'storage-key'; first: boolean }
+  | { type: 'backup' }
+  | { type: 'restore' }
   | { type: 'device-test' }
 
 export const layers = new Store<readonly Layer[]>([])

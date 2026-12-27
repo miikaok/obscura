@@ -1,5 +1,8 @@
 export { type LockReason, ObscuraClient, Vault } from './client'
 export type {
+  BackupCheck,
+  BackupFile,
+  BackupPlan,
   EnrollmentOffer,
   ExportResult,
   ImportProgress,
@@ -7,8 +10,10 @@ export type {
   Item,
   Library,
   MediaDetails,
+  RestoreResult,
   StorageSettings,
   UnfinishedImport,
+  VaultSource,
   VaultStatus,
 } from './engine'
 export { type AttemptState, type ErrorCode, ObscuraError } from './errors'

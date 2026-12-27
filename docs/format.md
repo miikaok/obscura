@@ -109,7 +109,24 @@ chunk is authenticated.** A full export also compares the SHA-256 of the origina
 | `VAULT/files/RECORD/manifest`, `…/thumbnail` | Kinds 2 and 3 |
 | `check/…` | 16 zero bytes, removed at once: tests a new storage key |
 
-Ids are random and in base64url without padding. Kinds 6, 8 and 9 stay on the device.
+Ids are random and in base64url without padding. Kinds 6, 8 and 9 stay on the device. A vault on the device only
+also keeps the content of `vault` there, so that the recovery phrase works without anything else.
+
+## Backup files
+
+A backup of a vault without a bucket is one or more `ustar` archives. Each starts with the object `vault` and an empty
+object that says what the file is: `VAULT/backup/SET/TOTAL/1-of-3`. All files of one backup share the random `SET`.
+`TOTAL` is how many items this backup and earlier ones hold together, so that a restore notices a file that is not there. Then come whole items: the parts, then the record with
+revision 1. Names and contents are those of the table above, so an unpacked backup is a valid bucket. Times and owners
+are zero. The file ends with exactly two empty blocks.
+
+A reader refuses a file that does not start with `vault`, and files of different vaults together. It ignores other
+names, and trusts nothing before it has opened the record, every chunk, the manifest and the thumbnail. An archive
+that ends in any other way was cut off, also if zeros fill the rest. What came before is still good.
+
+Nothing vouches for the label or for the number of items. **Someone who can change a backup file can take whole items
+out of it unnoticed**, but cannot alter one or make one up. The check after saving finds this, because it compares the file with the
+vault. A restore on a new device cannot.
 
 ## Why not an existing format
 

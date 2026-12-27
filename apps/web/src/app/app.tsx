@@ -7,6 +7,7 @@ import { Loader } from '../components/loader'
 import { Button } from '../components/ui/button'
 import { Sheet } from '../components/ui/sheet'
 import { useStore } from '../lib/store'
+import { BackUp, Restore } from '../screens/backup-sheets'
 import { StorageChanges } from '../screens/changes-sheet'
 import { CreateVault } from '../screens/create'
 import { DeleteItem } from '../screens/delete-sheet'
@@ -15,7 +16,7 @@ import { Library } from '../screens/library'
 import { LockScreen } from '../screens/lock-screen'
 import { RecoverVault } from '../screens/recover'
 import { Settings } from '../screens/settings'
-import { ReplaceStorageKey } from '../screens/storage-key'
+import { EnterStorageKey } from '../screens/storage-key'
 import { TransferList } from '../screens/transfers'
 import { Viewer } from '../screens/viewer'
 import { Welcome } from '../screens/welcome'
@@ -74,8 +75,9 @@ function Screen() {
 
 function OpenVault({ session }: { session: VaultSession }) {
   useEffect(() => {
-    if (isInterrupted()) openLayer({ type: 'device-test' })
-  }, [])
+    if (session.hasBackup) openLayer({ type: 'restore' })
+    else if (isInterrupted()) openLayer({ type: 'device-test' })
+  }, [session])
   return (
     <SessionContext value={session}>
       <QueryClientProvider client={session.queries}>
@@ -89,6 +91,7 @@ function OpenVault({ session }: { session: VaultSession }) {
 function Layers({ session }: { session: VaultSession }) {
   const stack = useStore(layers)
   const { items } = useStore(session.library)
+  const local = useStore(session.local)
   const find = <T extends Layer['type']>(type: T) =>
     stack.find((layer): layer is Extract<Layer, { type: T }> => layer.type === type)
   const itemOf = (layer: { fileId: string } | undefined) =>
@@ -96,6 +99,7 @@ function Layers({ session }: { session: VaultSession }) {
 
   // One sheet at a time: a new one takes the place of the last.
   const top = stack.at(-1)?.type
+  const addsStorage = find('storage-key')?.first ?? false
   const viewer = find('viewer')
   const viewed = itemOf(viewer)
   return (
@@ -112,14 +116,28 @@ function Layers({ session }: { session: VaultSession }) {
       <Sheet open={top === 'transfers'} onClose={closeLayer} title="Imports">
         <TransferList />
       </Sheet>
-      <Sheet open={top === 'changes'} onClose={closeLayer} title="Changed in the storage">
+      <Sheet
+        open={top === 'changes'}
+        onClose={closeLayer}
+        title={local ? 'Lost on this device' : 'Changed in the storage'}
+      >
         <StorageChanges />
       </Sheet>
       <Sheet open={top === 'settings'} onClose={closeLayer} title="Settings">
         <Settings />
       </Sheet>
-      <Sheet open={top === 'storage-key'} onClose={closeLayer} title="Replace the storage key">
-        <ReplaceStorageKey />
+      <Sheet
+        open={top === 'storage-key'}
+        onClose={closeLayer}
+        title={addsStorage ? 'Add a storage bucket' : 'Replace the storage key'}
+      >
+        <EnterStorageKey first={addsStorage} />
+      </Sheet>
+      <Sheet open={top === 'backup'} onClose={closeLayer} title="Back up">
+        <BackUp />
+      </Sheet>
+      <Sheet open={top === 'restore'} onClose={closeLayer} title="Restore a backup">
+        <Restore />
       </Sheet>
       <Sheet open={top === 'device-test'} onClose={closeLayer} title="Test this device">
         <Suspense fallback={<Loader label="Loading" className="mx-auto my-10" />}>

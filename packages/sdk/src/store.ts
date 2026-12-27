@@ -4,6 +4,8 @@
 import { type Admission, type Attempts, admit } from './attempts'
 import { type Bytes, toHex } from './bytes'
 import { type Schema, transact } from './database'
+import { ObscuraError } from './errors'
+import type { VaultHeader } from './layout'
 import type { MemoryStore } from './memory'
 
 export interface KdfParams {
@@ -27,16 +29,30 @@ export interface Enrollment {
   /** Non-extractable HMAC key. */
   deviceKey: CryptoKey
   wrappedVaultKey: Bytes
-  /** Address and key of the storage, sealed under the vault key. */
+  /** Address and key of the storage, or that there is none, sealed under the vault key. */
   storage: Bytes
   kdf: KdfParams
 }
 
 export interface EnrollmentStore {
   load(): Promise<Enrollment | undefined>
-  /** Replaces the enrollment. A new one starts without failed attempts. */
-  save(enrollment: Enrollment): Promise<void>
-  /** Changes only the sealed storage key, and only of this enrollment. */
+  /**
+   * Replaces the enrollment. A new one starts without failed attempts. The header
+   * comes with it if the vault is kept on this device. Fails with `device_in_use`
+   * rather than take the place of another vault that this device keeps.
+   */
+  save(enrollment: Enrollment, header?: VaultHeader): Promise<void>
+  /**
+   * How the vault on this device introduces itself. Stays when the enrollment is
+   * gone, because the recovery phrase needs it. Undefined if there is none.
+   */
+  localVault(): Promise<VaultHeader | undefined>
+  /** Forgets the vault on this device, together with its enrollment. */
+  eraseLocalVault(): Promise<void>
+  /**
+   * Changes only the sealed storage key, and only of this enrollment. From then
+   * on the storage has the header, so the one on this device goes.
+   */
   replaceStorage(enrollmentId: Bytes, storage: Bytes): Promise<boolean>
   clear(): Promise<void>
   /** Counts an attempt, in one step with reading how many there were. */
@@ -57,6 +73,17 @@ const SCHEMA: Schema = {
 }
 const KEY = 'current'
 const ATTEMPTS = 'attempts'
+const HEADER = 'header'
+
+const sameId = (a: Bytes | undefined, b: Bytes) => a !== undefined && toHex(a) === toHex(b)
+
+/** Once a vault is in a storage, this device no longer keeps it on its own. */
+function dropHeader(store: IDBObjectStore, vaultId: Bytes): void {
+  const header: IDBRequest<VaultHeader | undefined> = store.get(HEADER)
+  header.onsuccess = () => {
+    if (sameId(header.result?.vaultId, vaultId)) store.delete(HEADER)
+  }
+}
 
 export const indexedDbStore: EnrollmentStore = {
   load: async () => {
@@ -69,10 +96,40 @@ export const indexedDbStore: EnrollmentStore = {
     // Older drafts needed a server that is gone.
     return stored?.schema === 3 ? stored : undefined
   },
-  save: async (enrollment) => {
+  save: async (enrollment, header) => {
+    let taken = false
     await transact(SCHEMA, 'enrollment', 'readwrite', (store) => {
-      store.delete(ATTEMPTS)
-      return store.put(enrollment, KEY)
+      const before: IDBRequest<VaultHeader | undefined> = store.get(HEADER)
+      before.onsuccess = () => {
+        // Without its header, nothing could open the other vault again.
+        taken = before.result !== undefined && !sameId(before.result.vaultId, enrollment.vaultId)
+        if (taken) return
+        store.delete(ATTEMPTS)
+        if (header) store.put(header, HEADER)
+        else store.delete(HEADER)
+        store.put(enrollment, KEY)
+      }
+      return before
+    })
+    if (taken) throw new ObscuraError('device_in_use')
+  },
+  localVault: () =>
+    transact<VaultHeader | undefined>(SCHEMA, 'enrollment', 'readonly', (store) =>
+      store.get(HEADER),
+    ),
+  eraseLocalVault: async () => {
+    await transact(SCHEMA, 'enrollment', 'readwrite', (store) => {
+      const header: IDBRequest<VaultHeader | undefined> = store.get(HEADER)
+      header.onsuccess = () => {
+        const current: IDBRequest<Enrollment | undefined> = store.get(KEY)
+        current.onsuccess = () => {
+          if (!header.result || !sameId(current.result?.vaultId, header.result.vaultId)) return
+          store.delete(ATTEMPTS)
+          store.delete(KEY)
+        }
+        store.delete(HEADER)
+      }
+      return header
     })
   },
   replaceStorage: async (enrollmentId, storage) => {
@@ -81,8 +138,9 @@ export const indexedDbStore: EnrollmentStore = {
       const current: IDBRequest<Enrollment | undefined> = store.get(KEY)
       current.onsuccess = () => {
         const enrollment = current.result
-        if (!enrollment || toHex(enrollment.enrollmentId) !== toHex(enrollmentId)) return
+        if (!enrollment || !sameId(enrollment.enrollmentId, enrollmentId)) return
         replaced = true
+        dropHeader(store, enrollment.vaultId)
         store.put({ ...enrollment, storage }, KEY)
       }
       return current
@@ -121,6 +179,9 @@ export const indexedDbMemory: MemoryStore = {
       const memory = await change(await indexedDbMemory.load(vaultId))
       await transact(SCHEMA, 'memory', 'readwrite', (store) => store.put(memory, vaultId))
     }) as Promise<void>,
+  remove: async (vaultId) => {
+    await transact(SCHEMA, 'memory', 'readwrite', (store) => store.delete(vaultId))
+  },
 }
 
 export const indexedDbRecords: RecordCache = {

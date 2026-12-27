@@ -116,14 +116,20 @@ export function StorageKeyStep({ failure, children, onDone, ...position }: Stora
   )
 }
 
-/** Replaces the key of a device that is already set up. */
-export function ReplaceStorageKey() {
+/**
+ * Gives a device that is already set up another key, or a vault that is kept on
+ * the device its first one.
+ */
+export function EnterStorageKey({ first }: { first: boolean }) {
   const session = useSession()
   const id = useId()
   const [key, setKey] = useState(empty)
   const replace = useMutation({
     mutationFn: async () => {
       const { accessKeyId, secretAccessKey } = trimmed(key)
+      if (first) {
+        return session.connectStorage({ ...(await loadStoragePlace()), ...trimmed(key) })
+      }
       await session.vault.replaceAccessKey(accessKeyId, secretAccessKey)
     },
     onSuccess: () => {
@@ -134,8 +140,9 @@ export function ReplaceStorageKey() {
   return (
     <>
       <p className="text-[1.0625rem] leading-snug text-muted">
-        Create a new key at your storage provider first. It is checked before it takes the place of
-        the old one, which you can delete there afterwards.
+        {first
+          ? 'Encrypted copies of everything in this vault are uploaded to your bucket. Each leaves this device once it is there, and you can then use the vault on other devices as well.'
+          : 'Create a new key at your storage provider first. It is checked before it takes the place of the old one, which you can delete there afterwards.'}
       </p>
       <KeyFields
         id={id}

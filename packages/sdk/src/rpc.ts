@@ -23,7 +23,7 @@ export interface SerializedError {
 export type FromWorker =
   | { type: 'result'; id: number; value: unknown }
   | { type: 'failure'; id: number; error: SerializedError }
-  | { type: 'progress'; id: number; bytes: number }
+  | { type: 'progress'; id: number; value: number }
   | { type: 'event'; event: EngineEvent }
 
 /** Stands in for an AbortSignal, which cannot be cloned. */

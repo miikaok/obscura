@@ -5,9 +5,9 @@
 | Suite | Tests | Covers |
 | --- | --- | --- |
 | `test:core` | 20 | Format, limits, hostile input, Argon2id against the reference, vectors by RustCrypto |
-| `test:sdk` | 91 | Round trips, encrypting first, interruptions, races between devices and windows, a dishonest storage, every unlock factor, the PIN limit, recovery, ranges, bounded memory. The storage is a simulated S3 provider that checks signatures |
-| `test:e2e` | 31 in each engine, 9 on a small screen | Whole app: locking, restored pages, crash and network loss, viewer, accessibility, search for plaintext |
-| `large` (`OBSCURA_LARGE=1`) | 1 | A 1 GB film: bounded memory, exact saved copy |
+| `test:sdk` | 145 | Round trips, encrypting first, interruptions, races between devices and windows, a dishonest storage, every unlock factor, the PIN limit, recovery, ranges, bounded memory. The storage is a simulated S3 provider that checks signatures. Vaults on the device only: no request at all, backups, damaged and incomplete files, restore, adding a bucket |
+| `test:e2e` | About 40 in each engine, 10 on a small screen | Whole app: locking, restored pages, crash and network loss, viewer, accessibility, search for plaintext |
+| `large` (`OBSCURA_LARGE=1`) | 2 | A 1 GB film: bounded memory, exact saved copy. Backup, check and restore of a 1 GB vault on the device only |
 | `live` (`OBSCURA_LIVE=1`) | 1 | The round trip with a real bucket, which has to be empty |
 
 Browser tests run in Chromium and in Playwright's WebKit for Linux. WebKit is the engine of Safari,
@@ -21,6 +21,10 @@ The `live` test also passed in both engines against two real S3 servers on this 
 SeaweedFS. To see whether the tests notice mistakes, we broke the code for storage, races and the PIN limit in
 24 ways. The tests caught 22. One of the others was code that was not needed and is gone, the other a
 second safeguard for a case that is already handled.
+
+For vaults on the device only and their backups we did the same in 66 ways. The tests caught 53. Ten of the others
+showed gaps in the tests, which are closed, and one a line that was not needed and is gone. The last two do not matter,
+because another check gives the same result.
 
 To run it with a bucket of your own: `node scripts/dev.mjs --bucket http://localhost:9000/my-bucket`, then
 the command at the top of [`live.spec.ts`](../tests/e2e/live.spec.ts).
@@ -92,6 +96,16 @@ the recovery phrase.
 - [ ] Ticks on the keypad, timeline and moon feel right and not too many.
 - [ ] Rotation, large text, reduced motion, keyboard over the recovery phrase.
 - [ ] A film loops without a gap. Sound follows the silent switch as you expect.
+
+**A vault on this device only** (from the Home Screen)
+
+- [ ] Create one with *Only on this device*. Settings says that iOS keeps the data.
+- [ ] Back up a few photos. The share sheet offers *Save to Files* for the `.tar` file. Choose it again: it counts.
+- [ ] Back up more than 300 MB, which is downloaded instead. The file arrives complete, and the check accepts it.
+- [ ] Restore that file on a second device, or after deleting the vault, with the 24 words.
+- [ ] Restart the phone, and come back after a week. Everything is still there.
+- [ ] Fill the phone until iOS warns about space. Everything is still there.
+- [ ] Remove the app from the Home Screen and add it again. Write down whether the vault survived.
 
 **Limits**
 

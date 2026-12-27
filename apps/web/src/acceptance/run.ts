@@ -149,7 +149,10 @@ export async function startTest(session: VaultSession, loops: number): Promise<v
       if (entry?.sealMs) sealSeconds = entry.sealMs / 1000
       return !entry || entry.uploadedBytes / entry.bytes >= LOCK_AT
     })
-    const result = check(true, `Encrypted, then locked at ${LOCK_AT * 100}% of the upload.`, {
+    const local = session.local.get()
+    if (local) sealSeconds = (session.transfers.finished.get(file.name)?.sealMs ?? 0) / 1000
+    const when = local ? '' : ` at ${LOCK_AT * 100}% of the upload`
+    const result = check(true, `Encrypted, then locked${when}.`, {
       encryptedMegabytesPerSecond: round(variant.size / 1e6 / sealSeconds),
     })
     // Saved before locking, because nothing in this function runs afterwards.
@@ -169,6 +172,7 @@ export async function continueTest(session: VaultSession, video: HTMLVideoElemen
     const stalls = watchFrames()
     await session.refresh()
     if (!itemNamed(session, name)) return check(false, 'The interrupted import is missing.')
+    if (session.local.get()) return check(true, 'Still there after the unlock.', stalls())
     // Nobody chooses the film again: the upload goes on by itself.
     await finished(session, name)
     const upload = transfers.finished.get(name)

@@ -5,8 +5,16 @@ import { type Bytes, toBase64Url } from '../src/bytes'
 import { cleanName, type ImportProgress } from '../src/engine'
 import { ObscuraError } from '../src/errors'
 import { importSecret, unwrapVaultKeyForDevice } from '../src/keys'
-import type { StreamReply } from '../src/stream'
-import { CHUNK, cheapPinKey, Device, digits, type Exchange, THUMBNAIL, WIDTH } from './device'
+import {
+  CHUNK,
+  cheapPinKey,
+  Device,
+  digits,
+  type Exchange,
+  fetchStream,
+  THUMBNAIL,
+  WIDTH,
+} from './device'
 
 const PIN = '493817'
 const sha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex')
@@ -72,7 +80,7 @@ describe('enrollment over a bad connection', () => {
     device.intercept = (exchange, forward) =>
       isHeader(exchange) ? Promise.reject(new TypeError('network')) : forward()
     await expect(device.create(PIN)).rejects.toMatchObject({ code: 'offline' })
-    expect(await device.engine.status()).toEqual({ enrolled: false })
+    expect(await device.engine.status()).toMatchObject({ enrolled: false, onDevice: false })
     device.intercept = (_, forward) => forward()
     await device.engine.submitEnrollment()
     device.lock()
@@ -103,7 +111,7 @@ describe('enrollment over a bad connection', () => {
       code: 'storage_unreachable',
     })
     device.intercept = (_, forward) => forward()
-    await device.engine.beginRecover(device.settings, phrase)
+    await device.engine.beginRecover({ from: 'storage', settings: device.settings }, phrase)
     expect(device.stored).toBe(before)
     await device.unlock(PIN)
   })
@@ -409,6 +417,11 @@ describe('encrypting first', () => {
     device.outbox.remove = remove
     device.lock()
     await device.unlock(PIN)
+    // Only an upload finds out whether the storage has all of it.
+    expect((await device.engine.library()).items).toMatchObject([{ fileId, onlyHere: true }])
+    device.traffic.length = 0
+    expect(await device.engine.upload(fileId)).toBe(true)
+    expect(device.traffic.filter(({ method }) => method === 'PUT')).toEqual([])
     expect((await device.engine.library()).items).toMatchObject([{ fileId, onlyHere: false }])
     expect([device.outbox.list.size, device.outbox.parts.size]).toEqual([0, 0])
     expect(sha(await device.read(fileId))).toBe(sha(data))
@@ -972,7 +985,7 @@ describe('unlock', () => {
     device.lock()
     device.traffic.length = 0
     device.intercept = () => Promise.reject(new TypeError('network'))
-    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 0 })
+    expect(await device.unlock(PIN)).toEqual({ failuresBefore: 0, local: false })
     expect(device.traffic).toEqual([])
   })
 
@@ -1016,7 +1029,7 @@ describe('unlock', () => {
     const { device, phrase } = await newDevice()
     await device.import(randomBytes(100))
     device.lock()
-    await device.engine.beginRecover(device.settings, phrase)
+    await device.engine.beginRecover({ from: 'storage', settings: device.settings }, phrase)
     await device.unlock(PIN)
     const { items, damaged } = await device.engine.library()
     expect([items.length, damaged]).toEqual([1, 0])
@@ -1063,25 +1076,6 @@ describe('recovery on a clean device', () => {
 })
 
 describe('playback ranges', () => {
-  async function request(device: Device, token: string, range: string | null) {
-    const { port1, port2 } = new MessageChannel()
-    const pieces: Buffer[] = []
-    const replies: StreamReply[] = []
-    const done = new Promise<void>((resolve) => {
-      port1.onmessage = ({ data }: MessageEvent<StreamReply>) => {
-        replies.push(data)
-        if (data.type === 'data') pieces.push(Buffer.from(data.bytes))
-        if (data.type === 'end' || data.type === 'error') resolve()
-        else if (data.type === 'head' && data.status === 416) resolve()
-        else port1.postMessage('pull')
-      }
-    })
-    device.engine.serveStream(token, range, port2)
-    await done
-    port1.close()
-    return { head: replies[0], last: replies.at(-1), body: Buffer.concat(pieces) }
-  }
-
   it('fetch and authenticate only the chunks they need', async () => {
     const { device } = await newDevice()
     const data = randomBytes(30 * CHUNK + 321)
@@ -1096,7 +1090,7 @@ describe('playback ranges', () => {
     ]
     for (const [range, start, end] of cases) {
       device.traffic.length = 0
-      const { head, last, body } = await request(device, token, range)
+      const { head, last, body } = await fetchStream(device, token, range)
       expect(head).toMatchObject({ status: range ? 206 : 200, start, end, size: data.length })
       expect(last?.type).toBe('end')
       expect(sha(body)).toBe(sha(data.subarray(start, end)))
@@ -1104,11 +1098,11 @@ describe('playback ranges', () => {
       expect(device.traffic.length).toBeLessThanOrEqual(needed)
     }
     for (const range of [`bytes=${data.length}-`, 'bytes=5-2', 'items=0-1', 'bytes=0-1,4-5']) {
-      expect((await request(device, token, range)).head).toMatchObject({ status: 416 })
+      expect((await fetchStream(device, token, range)).head).toMatchObject({ status: 416 })
     }
-    expect((await request(device, 'unknown', null)).last?.type).toBe('error')
+    expect((await fetchStream(device, 'unknown', null)).last?.type).toBe('error')
     device.engine.closeStream(token)
-    expect((await request(device, token, null)).last?.type).toBe('error')
+    expect((await fetchStream(device, token, null)).last?.type).toBe('error')
   })
 
   it('do not apply to an export, which is served whole and once', async () => {
@@ -1119,10 +1113,10 @@ describe('playback ranges', () => {
     const outcomes = () =>
       device.events.flatMap((event) => (event.type === 'export' ? [event.outcome] : []))
     expect(outcomes()).toEqual([])
-    const { head, body } = await request(device, token, 'bytes=5-9')
+    const { head, body } = await fetchStream(device, token, 'bytes=5-9')
     expect(head).toMatchObject({ status: 200, start: 0, end: data.length })
     expect(sha(body)).toBe(sha(data))
-    expect((await request(device, token, null)).last?.type).toBe('error')
+    expect((await fetchStream(device, token, null)).last?.type).toBe('error')
     expect(outcomes()).toEqual(['started', 'done'])
   })
 
@@ -1151,7 +1145,7 @@ describe('playback ranges', () => {
       const { device } = await newDevice()
       const { fileId } = await device.import(randomBytes(chunks * CHUNK), 'c.mp4', 'video/mp4')
       const token = await device.engine.openStream(fileId, 'play')
-      await request(device, token, null)
+      await fetchStream(device, token, null)
       await device.engine.verifyFile(fileId)
       peaks.push(device.engine.stats().peakBufferedBytes)
     }

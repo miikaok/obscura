@@ -5,14 +5,12 @@ import { client, openVault, phase } from '../app/session'
 import { Logo } from '../components/logo'
 import { PinPad } from '../components/pin-pad'
 import { Button } from '../components/ui/button'
-import { formatDuration } from '../lib/format'
+import { count, formatDuration } from '../lib/format'
 import { codeOf, messageFor } from '../lib/messages'
 
 const reasons: Partial<Record<LockReason, string>> = {
   inactivity: 'Locked after two minutes without activity.',
 }
-
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
 
 export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
   const [busy, setBusy] = useState(false)
@@ -111,7 +109,7 @@ export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
 function describe(error: unknown): { text: string; retryAt: number } {
   if (error instanceof ObscuraError && error.attempts) {
     const { remaining, waitMs } = error.attempts
-    const left = remaining <= 5 ? ` ${plural(remaining, 'attempt')} left.` : ''
+    const left = remaining <= 5 ? ` ${count(remaining, 'attempt')} left.` : ''
     return { text: `Wrong PIN.${left}`, retryAt: waitMs ? Date.now() + waitMs : 0 }
   }
   return { text: messageFor(error), retryAt: 0 }

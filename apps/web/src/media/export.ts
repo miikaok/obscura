@@ -5,7 +5,7 @@ import { expectSystemSheet } from '../app/session'
 import type { VaultSession } from '../app/vault-session'
 
 /** Larger originals would need too much memory as one file object on a phone. */
-const MAX_FILE_OBJECT_BYTES = 300_000_000
+export const MAX_FILE_OBJECT_BYTES = 300_000_000
 
 export const fitsInMemory = (item: Item): boolean => item.size <= MAX_FILE_OBJECT_BYTES
 
@@ -44,11 +44,12 @@ export function download(vault: Vault, file: File): void {
   setTimeout(() => vault.revokeUrl(url), 60_000)
 }
 
-/** The service worker answers this navigation with an attachment. */
 export async function downloadStream(session: VaultSession, item: Item): Promise<void> {
-  const url = await session.vault.openStream(item.fileId, 'export')
-  follow(url)
+  downloadUrl(await session.vault.openStream(item.fileId, 'export'))
 }
+
+/** The service worker answers this navigation with an attachment. */
+export const downloadUrl = (url: string): void => follow(url)
 
 function follow(url: string, name?: string): void {
   const link = document.createElement('a')

@@ -14,12 +14,14 @@ import {
   type EnrollmentOffer,
   type StorageSettings,
   VaultEngine,
+  type VaultSource,
 } from '../src/engine'
 import { ObscuraError } from '../src/errors'
-import type { PartName } from '../src/layout'
+import type { PartName, VaultHeader } from '../src/layout'
 import type { MemoryStore } from '../src/memory'
 import type { Outbox, OutboxEntry } from '../src/outbox'
 import type { Enrollment, EnrollmentStore, RecordCache } from '../src/store'
+import type { StreamReply } from '../src/stream'
 
 export const CHUNK = 64 * 1024
 export const ORIGIN = 'https://vault.test'
@@ -62,8 +64,16 @@ export class FakeOutbox implements Outbox {
     this.list.set(entry.fileId, structuredClone(entry))
   }
   update = async (entry: OutboxEntry) => {
-    if (!this.list.has(entry.fileId)) throw new ObscuraError('not_found')
+    const before = this.list.get(entry.fileId)
+    if (!before || before.deleted) throw new ObscuraError('not_found')
     await this.add(entry)
+  }
+  amend = async (fileId: string, change: (entry: OutboxEntry) => OutboxEntry) => {
+    const entry = this.list.get(fileId)
+    if (!entry) return undefined
+    const changed = change(structuredClone(entry))
+    await this.add(changed)
+    return structuredClone(changed)
   }
   claim = async <T>(fileId: string, _: AbortSignal, run: () => Promise<T>): Promise<T> => {
     const before = this.claims.get(fileId)
@@ -92,11 +102,15 @@ export class FakeOutbox implements Outbox {
 
 export class Device {
   stored: Enrollment | undefined
+  header: VaultHeader | undefined
   attempts: Attempts | undefined
   memory: Bytes | undefined
   memoryFails = false
   #updating: Promise<void> = Promise.resolve()
   settings: StorageSettings = { ...S3, capBytes: null }
+  /** Whether new vaults stay on this device. */
+  local = false
+  volumeBytes: number | undefined
   readonly records = new Map<string, Bytes>()
   readonly outbox = new FakeOutbox()
   readonly traffic: Exchange[] = []
@@ -105,21 +119,42 @@ export class Device {
   engine: VaultEngine
 
   constructor(
-    private readonly storage: FakeS3,
+    readonly storage: FakeS3,
     readonly passkey: SoftAuthenticator = createSoftAuthenticator(),
   ) {
     this.engine = this.#newEngine()
   }
 
+  #isOf = (header: VaultHeader, { vaultId }: Enrollment) =>
+    Buffer.from(header.vaultId).equals(vaultId)
+
+  #dropHeader(enrollment: Enrollment): void {
+    if (this.header && this.#isOf(this.header, enrollment)) this.header = undefined
+  }
+
   #store: EnrollmentStore = {
     load: async () => this.stored,
-    save: async (enrollment) => {
+    save: async (enrollment, header) => {
+      if (this.header && !this.#isOf(this.header, enrollment)) {
+        throw new ObscuraError('device_in_use')
+      }
       this.stored = enrollment
       this.attempts = undefined
+      if (header) this.header = header
+      else this.#dropHeader(enrollment)
+    },
+    localVault: async () => this.header,
+    eraseLocalVault: async () => {
+      if (this.stored && this.header && this.#isOf(this.header, this.stored)) {
+        this.stored = undefined
+        this.attempts = undefined
+      }
+      this.header = undefined
     },
     replaceStorage: async (enrollmentId, storage) => {
       if (!this.stored || !Buffer.from(this.stored.enrollmentId).equals(enrollmentId)) return false
       this.stored = { ...this.stored, storage }
+      this.#dropHeader(this.stored)
       return true
     },
     clear: async () => {
@@ -149,6 +184,9 @@ export class Device {
       })()
       return this.#updating
     },
+    remove: async () => {
+      this.memory = undefined
+    },
   }
 
   #records: RecordCache = {
@@ -171,6 +209,7 @@ export class Device {
         stretchPin: async (pin, salt) => cheapPinKey(pin, salt),
         delay: async () => {},
         chunkSize: CHUNK,
+        ...(this.volumeBytes ? { volumeBytes: this.volumeBytes } : {}),
       },
       (event) => this.events.push(event),
     )
@@ -196,7 +235,15 @@ export class Device {
     })
   }
 
-  async #enroll(offer: EnrollmentOffer, pin: string) {
+  /** Opens the vault in another window of the same browser. Returns the first one. */
+  async secondWindow(pin: string): Promise<VaultEngine> {
+    const first = this.engine
+    this.engine = this.#newEngine()
+    await this.unlock(pin)
+    return first
+  }
+
+  async enroll(offer: EnrollmentOffer, pin: string) {
     await this.engine.stretchPin(digits(pin))
     const created = await this.passkey.create(
       {
@@ -225,18 +272,22 @@ export class Device {
   }
 
   async create(pin: string): Promise<string> {
-    const offer = await this.engine.beginCreate(this.settings)
-    await this.#enroll(offer, pin)
+    const offer = await this.engine.beginCreate(this.local ? null : this.settings)
+    await this.enroll(offer, pin)
     return offer.recoveryPhrase as string
   }
 
-  async recover(phrase: string, pin: string): Promise<void> {
-    await this.#enroll(await this.engine.beginRecover(this.settings, phrase), pin)
+  async recover(phrase: string, pin: string, source?: VaultSource): Promise<void> {
+    const { settings, local } = this
+    const usual: VaultSource = local ? { from: 'device' } : { from: 'storage', settings }
+    await this.enroll(await this.engine.beginRecover(source ?? usual, phrase), pin)
   }
 
   /** Terminating the worker loses everything but what the browser stores. */
   lock(): void {
     this.engine = this.#newEngine()
+    // Browsers release the locks of a worker that has ended.
+    this.outbox.claims.clear()
   }
 
   async unlock(pin: string, tamper: (prf: Bytes) => Bytes = (prf) => prf) {
@@ -272,3 +323,23 @@ export class Device {
 
 export const THUMBNAIL = Buffer.from('fake-jpeg-thumbnail-plaintext-marker')
 export const digits = (pin: string): Bytes => new TextEncoder().encode(pin)
+
+/** Reads a stream the way the service worker does. */
+export async function fetchStream(device: Device, token: string, range: string | null = null) {
+  const { port1, port2 } = new MessageChannel()
+  const pieces: Buffer[] = []
+  const replies: StreamReply[] = []
+  const done = new Promise<void>((resolve) => {
+    port1.onmessage = ({ data }: MessageEvent<StreamReply>) => {
+      replies.push(data)
+      if (data.type === 'data') pieces.push(Buffer.from(data.bytes))
+      if (data.type === 'end' || data.type === 'error') resolve()
+      else if (data.type === 'head' && data.status === 416) resolve()
+      else port1.postMessage('pull')
+    }
+  })
+  device.engine.serveStream(token, range, port2)
+  await done
+  port1.close()
+  return { head: replies[0], last: replies.at(-1), body: Buffer.concat(pieces) }
+}

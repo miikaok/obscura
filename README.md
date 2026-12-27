@@ -7,7 +7,7 @@
 
 **A private photo and video vault for one person, built for iPhone Safari and the Home Screen.**
 
-Obscura encrypts photos and videos on your device first, and only then uploads them, straight to a storage bucket that you own. There is no server in between. The bucket holds only ciphertext, and opening the vault takes your PIN, your passkey and the enrolled browser together, or your recovery phrase.
+Obscura encrypts photos and videos on your device. You choose whether they stay there, or whether encrypted copies also go to a storage bucket that you own. There is no server in between. Opening the vault takes your PIN, your passkey and the enrolled browser together, or your recovery phrase.
 
 **[Architecture](docs/architecture.md)** · [Cryptography](docs/cryptography.md) · [File format](docs/format.md) · [Threat model](docs/threat-model.md)
 
@@ -15,9 +15,9 @@ Obscura encrypts photos and videos on your device first, and only then uploads t
 > **Do not store real files yet.** Obscura passes its full round trip in desktop Chromium and in WebKit for Linux, but has not been tested on a physical iPhone, and no professional has audited it. The file format may still change. See the [release checklist](docs/testing.md#release-checklist).
 
 <p align="center">
-  <img src="docs/screens/webkit/18-locked.png" width="24%" alt="Lock screen with a PIN keypad below a dark moon">
-  <img src="docs/screens/webkit/11-library.png" width="24%" alt="Library with photo and video thumbnails">
-  <img src="docs/screens/webkit/12-viewer.png" width="24%" alt="A photo in the viewer">
+  <img src="docs/screens/webkit/19-locked.png" width="24%" alt="Lock screen with a PIN keypad below a dark moon">
+  <img src="docs/screens/webkit/12-library.png" width="24%" alt="Library with photo and video thumbnails">
+  <img src="docs/screens/webkit/13-viewer.png" width="24%" alt="A photo in the viewer">
   <img src="docs/screens/webkit/x05-video.png" width="24%" alt="A film with its timeline">
 </p>
 
@@ -28,7 +28,8 @@ All media in this repository is synthetic. There are also [recordings](docs/reco
 | Area | Covered |
 | --- | --- |
 | **Encrypt first** | An import is encrypted onto the device before anything is sent. It can be viewed at once, also offline |
-| **Upload** | Goes on by itself after a lock, a crash or a lost connection, without the original and without any key |
+| **Only on this device** | Nothing is uploaded, and no storage is needed. [Encrypted backup files](docs/on-this-device.md) make up for the missing second copy |
+| **Upload** | With a bucket. Goes on by itself after a lock, a crash or a lost connection, without the original and without any key |
 | **Viewing** | Pinch to zoom, looping films, scrubbing that gets finer the higher you drag, fullscreen and a screen lock |
 | **Seeking** | Only the 4 MiB chunks a moment needs are fetched and decrypted, so large films stay light on memory |
 | **Export** | Originals come back byte for byte, checked with SHA-256 |
@@ -41,7 +42,7 @@ Folders, renaming, moving and multi-select are not built yet. Other file types a
 ## Why Obscura
 
 - **No server.** The app is a set of static files. Nobody runs code that could log you, and there is no database to break into.
-- **Your storage, your keys.** Any S3-compatible bucket works. A copy of it is not enough to open the vault, and nothing in it depends on a PIN or password that could be guessed.
+- **Your storage, or none.** Any S3-compatible bucket works. A copy of it is not enough to open the vault, and nothing in it depends on a PIN or password that could be guessed.
 - **Nothing readable on disk.** Media, thumbnails and names are decrypted in memory only and dropped when the vault locks.
 - **No home-made ciphers.** AES-256-GCM, HKDF and HMAC come from Web Crypto, Argon2id from RustCrypto. How they are combined is [documented](docs/cryptography.md), with [test vectors](vectors/obs-v1.json).
 - **No trackers.** No analytics, no third-party code at run time, and a strict Content Security Policy.
@@ -59,11 +60,12 @@ npm run build
 npm run dev
 ```
 
-Open <http://localhost:8787> and create a vault with the storage key that the last command prints. This storage lives in memory and is gone when you stop it.
+Open <http://localhost:8787> and create a vault, on this device only or with the storage key that the last command prints. This storage lives in memory and is gone when you stop it.
 
 | I want to | Go to |
 | --- | --- |
 | Run my own vault | [Deploying](docs/deploying.md) |
+| Keep everything on my phone | [A vault on this device only](docs/on-this-device.md) |
 | Keep the files somewhere else than Cloudflare | [Another storage provider](docs/deploying.md#another-storage-provider) |
 | Know what it costs | [Costs](docs/deploying.md#costs) |
 | Get back in after losing a phone or PIN | [Recovery](docs/deploying.md#recovery) |

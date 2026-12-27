@@ -37,7 +37,8 @@ export const client = new ObscuraClient({
   onLock: showLocked,
 })
 
-export function openVault(vault: Vault): void {
+/** With a backup, for a vault that was set up from it and is still empty. */
+export function openVault(vault: Vault, backup?: File[]): void {
   // The answer came after the app was left. Nobody is looking, so nobody gets
   // an open vault either.
   if (!isVisible()) {
@@ -46,7 +47,7 @@ export function openVault(vault: Vault): void {
     return
   }
   touch()
-  phase.set({ name: 'unlocked', session: new VaultSession(vault) })
+  phase.set({ name: 'unlocked', session: new VaultSession(vault, backup) })
 }
 
 function showLocked(reason: LockReason): void {

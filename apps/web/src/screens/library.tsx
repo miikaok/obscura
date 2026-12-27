@@ -17,7 +17,7 @@ import { Loader } from '../components/loader'
 import { Logo } from '../components/logo'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
-import { formatDate, formatDuration } from '../lib/format'
+import { count, formatDate, formatDuration } from '../lib/format'
 import { codeOf, messageFor } from '../lib/messages'
 import { useStore } from '../lib/store'
 import { ACCEPT } from '../media/describe'
@@ -30,6 +30,7 @@ export function Library() {
     queryKey: ['library'],
     queryFn: ({ signal }) => session.loadLibrary(signal),
   })
+  const local = useStore(session.local)
   const picker = useRef<HTMLInputElement>(null)
   const [refused, setRefused] = useState(0)
   const wrongPins = session.vault.info.failuresBefore
@@ -81,7 +82,7 @@ export function Library() {
             className="flex w-full items-center justify-between gap-3 px-5 pb-3 text-left text-[0.9375rem] leading-snug text-danger active:opacity-70"
           >
             {missing.length > 0
-              ? `${missing.length === 1 ? 'One item' : `${missing.length} items`} you did not delete ${missing.length === 1 ? 'is' : 'are'} missing from the storage.`
+              ? `${missing.length === 1 ? 'One item' : `${missing.length} items`} you did not delete ${missing.length === 1 ? 'is' : 'are'} missing${local ? '' : ' from the storage'}.`
               : `${returned.length === 1 ? 'A deleted item is' : `${returned.length} deleted items are`} back in the storage.`}
             <ChevronRight
               className="size-5 shrink-0 text-faint"
@@ -91,6 +92,7 @@ export function Library() {
           </button>
         </div>
       )}
+      {local && !unexplained && <BackupReminder />}
       {refused > 0 && (
         <ErrorText className="px-5 pb-3">
           {refused === 1 ? 'One file was' : `${refused} files were`} skipped. Only photos and videos
@@ -112,7 +114,11 @@ export function Library() {
             Try again
           </Button>
           {codeOf(query.error) === 'storage_rejected' && (
-            <Button size="pill" variant="quiet" onClick={() => openLayer({ type: 'storage-key' })}>
+            <Button
+              size="pill"
+              variant="quiet"
+              onClick={() => openLayer({ type: 'storage-key', first: false })}
+            >
               Enter a new storage key
             </Button>
           )}
@@ -122,7 +128,8 @@ export function Library() {
           <Logo open={false} className="size-24" />
           <h2 className="mt-7 text-xl font-medium tracking-tight">Nothing in here yet</h2>
           <p className="mt-2 max-w-72 text-[1.0625rem] leading-snug text-muted">
-            Import a photo or video. It is encrypted on this device before anything is sent.
+            Import a photo or video. It is encrypted on this device{' '}
+            {local ? 'and stays here.' : 'before anything is sent.'}
           </p>
         </div>
       ) : (
@@ -167,11 +174,32 @@ export function Library() {
   )
 }
 
+/** Quiet, but always there: without a backup, this device has the only copy. */
+function BackupReminder() {
+  const { vault } = useSession()
+  const { data } = useQuery({
+    queryKey: ['vault'],
+    queryFn: ({ signal }) => vault.status(signal),
+  })
+  const left = data?.backup?.left
+  if (!left) return null
+  return (
+    <button
+      type="button"
+      onClick={() => openLayer({ type: 'backup' })}
+      className="flex w-full items-center justify-between gap-3 px-5 pb-3 text-left text-[0.9375rem] leading-snug text-muted active:opacity-70"
+    >
+      {count(left, 'item')} without a backup
+      <ChevronRight className="size-5 shrink-0 text-faint" strokeWidth={1.75} aria-hidden="true" />
+    </button>
+  )
+}
+
 function summary(items: Item[]): string {
   const videos = items.filter((item) => item.mime.startsWith('video/')).length
   const photos = items.length - videos
-  const count = (n: number, noun: string) => (n ? [`${n} ${noun}${n === 1 ? '' : 's'}`] : [])
-  return [...count(photos, 'photo'), ...count(videos, 'video')].join(', ') || 'Empty'
+  const some = (n: number, noun: string) => (n ? [count(n, noun)] : [])
+  return [...some(photos, 'photo'), ...some(videos, 'video')].join(', ') || 'Empty'
 }
 
 function describeItem({ mime, durationMs, createdMs, name, onlyHere }: Item): string {

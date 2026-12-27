@@ -118,33 +118,45 @@ export function parseRange(
   return start < end ? { start, end, partial: true } : null
 }
 
+/** A film for the media element, which asks for any range of it. */
 export interface MediaStream {
+  fileId: string
   file: OpenFile
   mime: string
   durationMs: number
-  downloadName?: string
-  /** Told when an export starts, and once how it ended. */
-  onExported?: (outcome: ExportOutcome) => void
+}
+
+/** A file for the browser to save, always sent whole. */
+export interface Download {
+  fileId: string
+  size: number
+  mime: string
+  downloadName: string
+  pieces(signal: AbortSignal): AsyncGenerator<Bytes, void>
+  /** Told when it starts, and once how it ended. */
+  onExported(outcome: ExportOutcome): void
 }
 
 export type ExportOutcome = 'started' | 'done' | 'failed' | 'cancelled'
 
 /**
- * Serves one HTTP request of the media element over a message port. Only the
+ * Answers one HTTP request over a message port. Only the
  * chunks the range needs are fetched, and nothing is sent before it has been
  * authenticated.
  */
 export async function serveStream(
-  stream: MediaStream,
+  stream: MediaStream | Download,
   range: string | null,
   port: MessagePort,
 ): Promise<void> {
-  const { file, mime } = stream
+  const { mime } = stream
+  const download = 'pieces' in stream ? stream : undefined
+  const size = 'pieces' in stream ? stream.size : stream.file.size
   const post = (reply: StreamReply, transfer: Transferable[] = []) =>
     port.postMessage(reply, transfer)
   // An export is always sent whole, whatever was asked for.
-  const wanted = parseRange(stream.downloadName ? null : range, file.size)
-  const head = { type: 'head', size: file.size, mime } as const
+  const wanted = parseRange(download ? null : range, size)
+  const head = { type: 'head', size, mime } as const
   if (!wanted) {
     post({ ...head, status: 416, start: 0, end: 0 })
     port.close()
@@ -152,12 +164,11 @@ export async function serveStream(
   }
   const { start, end, partial } = wanted
   const abort = new AbortController()
-  const pieces = stream.downloadName
-    ? exportPieces(file, abort.signal)
-    : rangePieces(file, start, end)
-  const pace = stream.downloadName ? undefined : createPace(stream)
+  const pieces =
+    'pieces' in stream ? stream.pieces(abort.signal) : rangePieces(stream.file, start, end)
+  const pace = 'pieces' in stream ? undefined : createPace(stream)
 
-  stream.onExported?.('started')
+  download?.onExported('started')
 
   // A download whose service worker was ended never says so. It just stops asking.
   let idle: ReturnType<typeof setTimeout> | undefined
@@ -167,11 +178,11 @@ export async function serveStream(
     abort.abort()
     void pieces.return(undefined as never)
     port.close()
-    stream.onExported?.('cancelled')
+    download?.onExported('cancelled')
   }
   const watch = () => {
     clearTimeout(idle)
-    if (stream.onExported) idle = setTimeout(stop, ABANDONED_MS)
+    if (download) idle = setTimeout(stop, ABANDONED_MS)
   }
 
   let queue = Promise.resolve()
@@ -182,7 +193,7 @@ export async function serveStream(
       if (done) {
         post({ type: 'end' })
         port.close()
-        stream.onExported?.('done')
+        download?.onExported('done')
         return
       }
       const bytes = value.buffer as ArrayBuffer
@@ -193,7 +204,7 @@ export async function serveStream(
     } catch {
       if (!abort.signal.aborted) {
         post({ type: 'error' })
-        stream.onExported?.('failed')
+        download?.onExported('failed')
       }
       port.close()
     }
@@ -208,12 +219,16 @@ export async function serveStream(
     status: partial ? 206 : 200,
     start,
     end,
-    ...(stream.downloadName ? { downloadName: stream.downloadName } : {}),
+    ...(download ? { downloadName: download.downloadName } : {}),
   })
   watch()
 }
 
-async function* rangePieces(file: OpenFile, start: number, end: number): AsyncGenerator<Bytes> {
+async function* rangePieces(
+  file: OpenFile,
+  start: number,
+  end: number,
+): AsyncGenerator<Bytes, void> {
   const plan = file.context.mapRange(start, end)
   for (let at = 0; at < plan.length; at += 3) {
     const [index, skip, take] = plan.subarray(at, at + 3) as unknown as [number, number, number]
@@ -225,7 +240,11 @@ async function* rangePieces(file: OpenFile, start: number, end: number): AsyncGe
   }
 }
 
-async function* exportPieces(file: OpenFile, signal: AbortSignal): AsyncGenerator<Bytes> {
+/** The verified original, chunk by chunk. */
+export async function* exportPieces(
+  file: OpenFile,
+  signal: AbortSignal,
+): AsyncGenerator<Bytes, void> {
   for await (const chunk of file.export(signal)) {
     // Inflated chunks and full frames own their buffer; padded ones are views.
     yield chunk.byteLength === chunk.buffer.byteLength ? chunk : chunk.slice()

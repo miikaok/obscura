@@ -1,6 +1,7 @@
-// Imports that are encrypted but not yet in the vault's storage. Everything in
-// here is ciphertext, random or a digest of ciphertext, so it may stay on the
-// device while the vault is locked.
+// Imports that are encrypted but not yet in the vault's storage. In a vault that
+// is kept on the device only, they stay here for good. Everything in here is
+// ciphertext, random or a digest of ciphertext, so it may be here while the vault
+// is locked.
 import type { Bytes } from './bytes'
 import { type Schema, transact } from './database'
 import { ObscuraError } from './errors'
@@ -29,19 +30,32 @@ export interface OutboxEntry {
   announced?: boolean
   /** The record it had before another device gave it up. To be deleted. */
   formerId?: Base64Url
+  /** When a backup that holds it was last checked. */
+  backedUpMs?: number
+  /** Comes from a backup. Until it is sealed, only that can complete it. */
+  restored?: boolean
+  /** From a vault without a storage. Other devices may know the item as well. */
+  kept?: boolean
+  /** The user deleted it. From then on it is gone, and only has to be cleared away. */
+  deleted?: boolean
 }
 
 export interface Outbox {
   entries(): Promise<OutboxEntry[]>
   add(entry: OutboxEntry): Promise<void>
-  /** Fails with `not_found` if the entry was removed, maybe by another tab. */
+  /** Fails with `not_found` if the entry was removed or deleted, maybe by another tab. */
   update(entry: OutboxEntry): Promise<void>
+  /** Changes the entry as it is now, in one step. Returns it, if it is still there. */
+  amend(
+    fileId: string,
+    change: (entry: OutboxEntry) => OutboxEntry,
+  ): Promise<OutboxEntry | undefined>
   /**
    * Removes the entry and all of its parts, or nothing. With a condition, that is
    * checked in the same step. Returns whether there was something to remove.
    */
   remove(fileId: string, condition?: (entry: OutboxEntry) => boolean): Promise<boolean>
-  /** Runs an upload. A second window that wants the same one waits. */
+  /** Runs an upload or a restore. A second window with the same item waits. */
   claim<T>(fileId: string, signal: AbortSignal, run: () => Promise<T>): Promise<T>
   write(fileId: string, name: PartName, part: Bytes): Promise<void>
   read(fileId: string, name: PartName): Promise<Bytes | undefined>
@@ -51,8 +65,8 @@ export interface Outbox {
 
 const ENTRIES = 'entries'
 const PARTS = 'parts'
-// A database of its own: WebKit returns the space of deleted parts only when
-// the whole database goes, which happens when the outbox is empty.
+// A database of its own: WebKit uses the space of deleted parts again, but gives
+// it back only when the whole database goes, which happens once it is empty.
 const SCHEMA: Schema = { name: 'obscura-outbox', version: 1, stores: [ENTRIES, PARTS] }
 
 /** Keeps the removal of the empty database apart from everything else, in every tab. */
@@ -118,12 +132,24 @@ export const browserOutbox: Outbox = {
     await access('readwrite', (entries) => entries.add(entry, entry.fileId))
   },
   update: async (entry) => {
-    const found = await access('readwrite', (entries) => {
-      const key = entries.getKey(entry.fileId)
-      key.onsuccess = () => key.result !== undefined && entries.put(entry, entry.fileId)
-      return key
+    const before = await browserOutbox.amend(entry.fileId, (current) =>
+      current.deleted ? current : entry,
+    )
+    if (!before || before.deleted) throw new ObscuraError('not_found')
+  },
+  amend: async (fileId, change) => {
+    if (!(await exists())) return undefined
+    let changed: OutboxEntry | undefined
+    await access('readwrite', (entries) => {
+      const found: IDBRequest<OutboxEntry | undefined> = entries.get(fileId)
+      found.onsuccess = () => {
+        if (!found.result) return
+        changed = change(found.result)
+        entries.put(changed, fileId)
+      }
+      return found
     })
-    if (found === undefined) throw new ObscuraError('not_found')
+    return changed
   },
   remove: async (fileId, condition = () => true) => {
     if (!(await exists())) return false

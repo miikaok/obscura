@@ -72,10 +72,12 @@ export function ChoosePin({ onDone, ...position }: Position & { onDone: () => vo
 
 interface PasskeyStepProps extends Position {
   offer: EnrollmentOffer
+  /** To be restored once the vault is open. */
+  backup?: File[] | undefined
   onRestart: (message: string) => void
 }
 
-export function PasskeyStep({ offer, onRestart, ...position }: PasskeyStepProps) {
+export function PasskeyStep({ offer, backup, onRestart, ...position }: PasskeyStepProps) {
   const [stage, setStage] = useState<'create' | 'confirm' | 'send'>('create')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string>()
@@ -97,7 +99,8 @@ export function PasskeyStep({ offer, onRestart, ...position }: PasskeyStepProps)
       }
       const retry = stage === 'send' || !created
       setStage('send')
-      openVault(await (retry ? client.retryEnrollment() : client.finishEnrollment(created)))
+      const opening = retry ? client.retryEnrollment() : client.finishEnrollment(created)
+      openVault(await opening, backup)
     } catch (error) {
       fail(error)
     }

@@ -110,13 +110,29 @@ export async function openApp(page: Page): Promise<void> {
   await expect(page.getByRole('button', { name: 'Create a vault' })).toBeVisible()
 }
 
+/** Makes the page believe that it was opened from the Home Screen. */
+export const install = (page: Page) =>
+  page.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true })
+  })
+
+export const inBucket = (page: Page) => page.getByRole('button', { name: /^In a storage bucket/ })
+export const onDevice = (page: Page) => page.getByRole('button', { name: /^Only on this device/ })
+
 /** Walks through the whole setup and returns the recovery phrase. */
-export async function createVault(page: Page): Promise<string> {
+export async function createVault(page: Page, place: 'storage' | 'device' = 'storage') {
+  if (place === 'device') await install(page)
   await openApp(page)
   await page.getByRole('button', { name: 'Create a vault' }).click()
   const inSafari = page.getByRole('button', { name: 'Continue in Safari instead' })
   if (await inSafari.isVisible()) await inSafari.click()
-  await enterStorageKey(page)
+  if (place === 'device') {
+    await onDevice(page).click()
+    await page.getByRole('button', { name: 'I will make backups' }).click()
+  } else {
+    await inBucket(page).click()
+    await enterStorageKey(page)
+  }
   await choosePin(page)
   const phrase = await readPhrase(page)
   await page.getByRole('button', { name: 'I wrote them down' }).click()
@@ -157,7 +173,9 @@ export async function addPasskey(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Create passkey' }).click()
   const confirm = page.getByRole('button', { name: 'Confirm with passkey' })
   const library = page.getByRole('heading', { name: 'Library' })
-  await expect(confirm.or(library)).toBeVisible()
+  // Opens by itself in a vault that comes from a backup.
+  const restoring = page.getByRole('dialog', { name: 'Restore a backup' })
+  await expect(confirm.or(library).or(restoring)).toBeVisible()
   if (await confirm.isVisible()) await confirm.click()
 }
 

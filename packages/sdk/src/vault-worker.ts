@@ -63,7 +63,7 @@ addEventListener('message', async ({ data, ports }: MessageEvent<ToWorker>) => {
   calls.set(id, abort)
   const args = data.args.map((arg) => {
     if (arg === SIGNAL) return abort.signal
-    if (arg === PROGRESS) return (bytes: number) => send({ type: 'progress', id, bytes })
+    if (arg === PROGRESS) return (value: number) => send({ type: 'progress', id, value })
     return arg
   })
   try {

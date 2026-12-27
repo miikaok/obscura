@@ -23,9 +23,9 @@ passkey PRF output (256 bits) ────────────────�
 | PIN | Memory only while typed and stretched | You |
 | Device key | This browser's IndexedDB, not extractable by script | Code of this origin, on this device |
 | Passkey PRF output | Evaluated by the system after Face ID, Touch ID or passcode | Any device your passkey syncs to |
-| Wrapped vault key | IndexedDB (device copy), bucket (recovery copy) | Whoever has all factors, or the phrase |
+| Wrapped vault key | IndexedDB (device copy). Recovery copy: bucket, or IndexedDB and every backup file of a [vault on this device only](on-this-device.md) | Whoever has all factors, or the phrase |
 | Storage key | IndexedDB, encrypted with the vault. The provider knows it too | The open vault. It decrypts nothing |
-| Recovery phrase | On paper | Whoever holds it and can read the bucket. It opens the vault alone |
+| Recovery phrase | On paper | Whoever holds it and has the bucket, a backup file, or the storage of a vault on this device only. Nothing else is needed |
 
 **The passkey is not device-bound.** iCloud Keychain syncs it. The device key is what ties an
 enrollment to one browser, and it is protected by the browser, not by hardware.
@@ -53,12 +53,12 @@ is what is needed: 256 bits that nobody can guess or replace.
 
 | They have | Can they test PINs offline? | Can they open the vault? |
 | --- | --- | --- |
-| **Bucket** | No, nothing in it depends on a PIN | No |
+| **Bucket**, or a backup file | No, nothing in it depends on a PIN | No |
 | Bucket and storage key | No | No, but they can delete |
 | Browser storage, and use of the device key | No, the PRF output is missing | No |
 | Passkey, for example through your Apple account | No, the device key is missing | No |
 | Browser storage, device key and passkey | **Yes.** Six digits last hours at most | Yes |
-| Recovery phrase, and the bucket or a storage key | Not needed | **Yes** |
+| Recovery phrase, and the bucket, a storage key, a backup file, or the browser storage of a vault on this device only | Not needed | **Yes** |
 
 ## Why the bucket can be anywhere
 

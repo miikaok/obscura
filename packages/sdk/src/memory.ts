@@ -8,6 +8,7 @@ export interface MemoryStore {
   load(vaultId: Bytes): Promise<Bytes | undefined>
   /** Replaces it with what `change` makes of it. Other windows wait. */
   update(vaultId: Bytes, change: (before: Bytes | undefined) => Promise<Bytes>): Promise<void>
+  remove(vaultId: Bytes): Promise<void>
 }
 
 export interface Remembered {
@@ -126,6 +127,19 @@ export class VaultMemory {
   #change(change: Change): void {
     change(this.#state)
     this.#changes.push(change)
+  }
+
+  /** Takes in what other windows have written. A failure leaves it as it was. */
+  reload(): Promise<void> {
+    this.#saving = this.#saving
+      .then(async () => {
+        const stored = await this.#read(await this.store.load(this.keys.vaultId))
+        if (!stored) return
+        for (const change of this.#changes) change(stored)
+        this.#state = stored
+      })
+      .catch(() => {})
+    return this.#saving
   }
 
   /** Writes changes, one after another. A failure only weakens later checks. */

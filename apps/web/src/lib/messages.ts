@@ -13,6 +13,9 @@ const messages: Partial<Record<ErrorCode, string>> = {
     'The storage did not answer. Check your connection. If that is fine, the bucket does not allow this app yet.',
   clock_wrong: 'The clock of this device is wrong. Set it to automatic, then try again.',
   vault_exists: 'This storage already holds a vault. Go back and use its recovery phrase.',
+  device_in_use: 'This device already holds another vault. Open or delete that one first.',
+  backup_invalid: 'This is not a backup of Obscura, or it is damaged.',
+  backup_foreign: 'These files are backups of another vault.',
   vault_missing: 'There is no vault in this storage.',
   recovery_rejected: 'This recovery phrase belongs to another vault.',
   invalid_recovery_phrase:
@@ -31,7 +34,7 @@ const messages: Partial<Record<ErrorCode, string>> = {
   device_full:
     'This device has too little free space. An import first needs room for an encrypted copy. Free some up, then try again.',
   local_copy_damaged:
-    'The encrypted copy on this device is damaged. Delete this item and import the original again.',
+    'The encrypted copy on this device is damaged. Delete this item, then import the original again or restore it from a backup.',
   not_enrolled: 'This device is not set up for a vault. Use your recovery phrase.',
   not_found: 'This item is no longer in the vault.',
   conflict: 'The vault changed at the same time. Try again.',

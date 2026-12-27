@@ -1,36 +1,74 @@
-import type { EnrollmentOffer } from '@obscura/sdk'
+import type { EnrollmentOffer, StorageSettings } from '@obscura/sdk'
 import { useMemo, useState } from 'react'
 import { client, phase } from '../app/session'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
+import { ChoosePlace, DeviceInUse, findOccupant, type Occupant, OnlyCopy } from './place'
 import { ChoosePin, PasskeyStep } from './setup'
 import { Step } from './step'
 import { StorageKeyStep } from './storage-key'
 
-type Stage = 'key' | 'pin' | 'phrase' | 'check' | 'passkey'
-const order: Stage[] = ['key', 'pin', 'phrase', 'check', 'passkey']
+type Stage = 'place' | 'only-copy' | 'key' | 'pin' | 'phrase' | 'check' | 'passkey'
+const common: Stage[] = ['pin', 'phrase', 'check', 'passkey']
 
 export function CreateVault() {
-  const [stage, setStage] = useState<Stage>('key')
+  const [stage, setStage] = useState<Stage>('place')
+  const [place, setPlace] = useState<'device' | 'storage'>('storage')
+  const [inUse, setInUse] = useState<Occupant>()
   const [offer, setOffer] = useState<EnrollmentOffer>()
   const [failure, setFailure] = useState<string>()
+  const order: Stage[] = ['place', place === 'device' ? 'only-copy' : 'key', ...common]
   const position = { step: order.indexOf(stage) + 1, steps: order.length }
 
-  if (stage === 'key' || !offer) {
+  const begin = async (settings: StorageSettings | null) => {
+    setOffer(await client.beginCreate(settings))
+    setFailure(undefined)
+    setStage('pin')
+  }
+  /** Ends a check that is still running. */
+  const backToPlace = (message?: string) => {
+    client.lock('manual')
+    setOffer(undefined)
+    setFailure(message)
+    setStage('place')
+  }
+
+  if (inUse) {
     return (
-      <StorageKeyStep
+      <DeviceInUse
+        {...position}
+        occupant={inUse}
+        onBack={() => setInUse(undefined)}
+        onOpen={() => phase.set({ name: 'recover' })}
+        onErased={() => setInUse(undefined)}
+      />
+    )
+  }
+  if (stage === 'place') {
+    return (
+      <ChoosePlace
         {...position}
         failure={failure}
         onBack={() => {
           client.lock('manual')
           phase.set({ name: 'welcome' })
         }}
-        onDone={async (settings) => {
-          setOffer(await client.beginCreate(settings))
+        onChoose={async (next) => {
+          const occupant = await findOccupant().catch(() => undefined)
+          if (occupant) return setInUse(occupant)
+          setPlace(next)
           setFailure(undefined)
-          setStage('pin')
+          setStage(next === 'device' ? 'only-copy' : 'key')
         }}
-      >
+      />
+    )
+  }
+  if (stage === 'only-copy') {
+    return <OnlyCopy {...position} onBack={() => backToPlace()} onDone={() => begin(null)} />
+  }
+  if (stage === 'key' || !offer) {
+    return (
+      <StorageKeyStep {...position} failure={failure} onBack={() => backToPlace()} onDone={begin}>
         <p>
           You create it at your storage provider, for this one bucket. It lets this device read,
           write and delete the encrypted files, but it cannot decrypt them.
@@ -59,10 +97,8 @@ export function CreateVault() {
           {...position}
           offer={offer}
           onRestart={(message) => {
-            client.lock('manual')
-            setOffer(undefined)
-            setFailure(message)
-            setStage('key')
+            backToPlace(message)
+            if (place === 'storage') setStage('key')
           }}
         />
       )

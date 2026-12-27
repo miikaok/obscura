@@ -1,4 +1,5 @@
-// Imports in two steps. Everything chosen is encrypted onto this device first.
+// Imports in two steps. Everything chosen is encrypted onto this device first. In
+// a vault that is kept on the device only, that is all.
 // After that uploads run on their own: they need neither the original nor the
 // user, and go on after a lock, a crash or a lost connection.
 import { type ImportProgress, type Item, type MediaDetails, ObscuraError } from '@obscura/sdk'
@@ -40,7 +41,7 @@ export class TransferQueue {
   readonly list = new Store<readonly Transfer[]>([])
   /** Bytes of imports that have left the list since it was last empty. */
   readonly finishedBytes = new Store(0)
-  /** The latest upload of each name that ended in this session. */
+  /** The latest import of each name that ended in this session. */
   readonly finished = new Map<string, Transfer>()
   /** Originals, for as long as they are not encrypted. */
   readonly #jobs = new Map<string, Job>()
@@ -61,8 +62,7 @@ export class TransferQueue {
       if (mediaType(file)) this.#enqueue(file)
       else refused.push(file)
     }
-    // Asks the browser not to clear the encrypted copies when space runs low.
-    void navigator.storage?.persist?.().catch(() => {})
+    this.session.keep()
     void this.#work('sealing')
     return refused
   }
@@ -86,6 +86,13 @@ export class TransferQueue {
     const step = this.#get(key)?.step
     this.#update(key, { state: 'waiting', error: undefined })
     if (step) void this.#work(step)
+  }
+
+  /** After a restore, which may have repaired what could not be uploaded. */
+  retryDamaged(): void {
+    for (const { key, error } of this.list.get()) {
+      if (error?.code === 'local_copy_damaged') this.retry(key)
+    }
   }
 
   /** Gives up an import that is not encrypted yet. */
@@ -242,19 +249,24 @@ export class TransferQueue {
     this.session.addItem(item)
     const sealMs = performance.now() - startedAt
     this.#update(key, { step: 'uploading', state: 'waiting', sealedBytes: item.size, sealMs })
+    if (!item.onlyHere) this.#finish(key, 0)
   }
 
   async #upload(key: string, fileId: string, signal: AbortSignal): Promise<void> {
     const startedAt = performance.now()
     const stored = await this.session.vault.upload(fileId, signal)
+    this.#finish(key, performance.now() - startedAt)
+    if (stored) this.session.markStored(fileId)
+    else this.session.dropItem(fileId)
+  }
+
+  #finish(key: string, uploadMs: number): void {
     const entry = this.#get(key)
     if (entry) {
-      this.finished.set(entry.name, { ...entry, uploadMs: performance.now() - startedAt })
+      this.finished.set(entry.name, { ...entry, uploadMs })
       this.finishedBytes.set((bytes) => bytes + entry.bytes)
     }
     this.#remove(key)
-    if (stored) this.session.markStored(fileId)
-    else this.session.dropItem(fileId)
     void this.session.queries.invalidateQueries({ queryKey: ['vault'] })
   }
 

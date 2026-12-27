@@ -1,26 +1,43 @@
-import type { EnrollmentOffer, ErrorCode, StorageSettings } from '@obscura/sdk'
+import type { EnrollmentOffer, ErrorCode, VaultSource } from '@obscura/sdk'
 import { useState } from 'react'
 import { client, phase, start } from '../app/session'
 import { Loader } from '../components/loader'
 import { Button } from '../components/ui/button'
 import { ErrorText } from '../components/ui/notice'
 import { codeOf, messageFor } from '../lib/messages'
+import { DeviceInUse, FindVault, findOccupant, type Occupant } from './place'
 import { ChoosePin, PasskeyStep } from './setup'
 import { Step } from './step'
 import { StorageKeyStep } from './storage-key'
 
-type Stage = 'key' | 'phrase' | 'pin' | 'passkey'
-const order: Stage[] = ['key', 'phrase', 'pin', 'passkey']
+type Stage = 'place' | 'key' | 'phrase' | 'in-use' | 'pin' | 'passkey'
 const WORDS = 24
-/** Failures that have to do with the storage key, not with the words. */
-const KEY_PROBLEMS: (ErrorCode | undefined)[] = ['storage_rejected', 'storage_unreachable']
+/** Failures that have to do with where the vault is, not with the words. */
+const PLACE_PROBLEMS: (ErrorCode | undefined)[] = [
+  'storage_rejected',
+  'storage_unreachable',
+  'backup_invalid',
+  'backup_foreign',
+  'source_unreadable',
+]
 
 export function RecoverVault() {
-  const [stage, setStage] = useState<Stage>('key')
+  const [stage, setStage] = useState<Stage>('place')
   const [offer, setOffer] = useState<EnrollmentOffer>()
-  const [settings, setSettings] = useState<StorageSettings>()
+  const [source, setSource] = useState<VaultSource>()
+  const [files, setFiles] = useState<File[]>()
+  const [occupant, setOccupant] = useState<Occupant>('vault')
   const [failure, setFailure] = useState<string>()
-  const position = { step: order.indexOf(stage) + 1, steps: order.length }
+  const viaKey = stage === 'key' || source?.from === 'storage'
+  const order: Stage[] = [
+    'place',
+    ...(viaKey ? (['key'] as const) : []),
+    'phrase',
+    'pin',
+    'passkey',
+  ]
+  const at = order.indexOf(stage === 'in-use' ? 'phrase' : stage)
+  const position = { step: at + 1, steps: order.length }
 
   const leave = () => {
     // Ends a check that is still running, and forgets what it found.
@@ -28,22 +45,39 @@ export function RecoverVault() {
     phase.set({ name: 'starting' })
     void start()
   }
-  const askForKey = (message?: string) => {
+  const backToPlace = (message?: string) => {
     client.lock('manual')
     setOffer(undefined)
-    setSettings(undefined)
+    setSource(undefined)
+    setFiles(undefined)
     setFailure(message)
-    setStage('key')
+    setStage(viaKey && message ? 'key' : 'place')
   }
 
-  if (stage === 'key' || !settings) {
+  if (stage === 'place') {
+    return (
+      <FindVault
+        {...position}
+        failure={failure}
+        onBack={leave}
+        onChoose={(place) => {
+          setFailure(undefined)
+          if (place === 'storage') return setStage('key')
+          if (place !== 'device') setFiles(place)
+          setSource(place === 'device' ? { from: 'device' } : { from: 'backup', files: place })
+          setStage('phrase')
+        }}
+      />
+    )
+  }
+  if (stage === 'key' || !source) {
     return (
       <StorageKeyStep
         {...position}
         failure={failure}
-        onBack={leave}
-        onDone={async (next) => {
-          setSettings(next)
+        onBack={() => backToPlace()}
+        onDone={async (settings) => {
+          setSource({ from: 'storage', settings })
           setFailure(undefined)
           setStage('phrase')
         }}
@@ -56,17 +90,39 @@ export function RecoverVault() {
       </StorageKeyStep>
     )
   }
+  if (stage === 'in-use') {
+    return (
+      <DeviceInUse
+        {...position}
+        occupant={occupant}
+        onBack={() => backToPlace()}
+        onOpen={() => {
+          setFiles(undefined)
+          if (occupant !== 'vault') return backToPlace()
+          setSource({ from: 'device' })
+          setStage('phrase')
+        }}
+        onErased={() => setStage('phrase')}
+      />
+    )
+  }
   if (stage === 'phrase' || !offer) {
     return (
       <EnterPhrase
         {...position}
-        settings={settings}
-        onBack={() => askForKey()}
-        onKeyProblem={askForKey}
+        source={source}
+        onBack={() => backToPlace()}
+        onPlaceProblem={backToPlace}
+        onInUse={async () => {
+          setOccupant((await findOccupant()) ?? 'vault')
+          setStage('in-use')
+        }}
         onOffer={(next) => {
           setOffer(next)
-          // The worker has it now. This page has no further use for it.
-          setSettings({ ...settings, secretAccessKey: '' })
+          if (source.from === 'storage') {
+            // The worker has it now. This page has no further use for it.
+            setSource({ from: 'storage', settings: { ...source.settings, secretAccessKey: '' } })
+          }
           setStage('pin')
         }}
       />
@@ -76,21 +132,23 @@ export function RecoverVault() {
     case 'pin':
       return <ChoosePin {...position} onDone={() => setStage('passkey')} />
     case 'passkey':
-      return <PasskeyStep {...position} offer={offer} onRestart={askForKey} />
+      return <PasskeyStep {...position} offer={offer} backup={files} onRestart={backToPlace} />
   }
 }
 
 interface EnterPhraseProps {
   step: number
   steps: number
-  settings: StorageSettings
+  source: VaultSource
   onBack: () => void
-  onKeyProblem: (message: string) => void
+  onPlaceProblem: (message: string) => void
+  /** The device keeps another vault, which would lose its way in. */
+  onInUse: () => Promise<void>
   onOffer: (offer: EnrollmentOffer) => void
 }
 
 function EnterPhrase(props: EnterPhraseProps) {
-  const { settings, onOffer, onKeyProblem, ...position } = props
+  const { source, onOffer, onPlaceProblem, onInUse, ...position } = props
   const [phrase, setPhrase] = useState('')
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string>()
@@ -101,9 +159,10 @@ function EnterPhrase(props: EnterPhraseProps) {
     setBusy(true)
     setProblem(undefined)
     try {
-      onOffer(await client.beginRecover(settings, phrase))
+      onOffer(await client.beginRecover(source, phrase))
     } catch (error) {
-      if (KEY_PROBLEMS.includes(codeOf(error))) return onKeyProblem(messageFor(error))
+      if (codeOf(error) === 'device_in_use') return onInUse()
+      if (PLACE_PROBLEMS.includes(codeOf(error))) return onPlaceProblem(messageFor(error))
       setNothingThere(codeOf(error) === 'vault_missing')
       setProblem(messageFor(error))
       setBusy(false)

@@ -2,7 +2,7 @@
 // has no access to any key: whatever happens in here, only ciphertext leaves.
 import { fromBase64Url, sha256, toBase64Url } from './bytes'
 import { ObscuraError } from './errors'
-import { Revision, type VaultFolder } from './layout'
+import { type PartName, Revision, type VaultFolder } from './layout'
 import type { Outbox, OutboxEntry, SealedPart } from './outbox'
 
 const IN_FLIGHT = 4
@@ -39,9 +39,13 @@ export async function upload(
 ): Promise<Exclude<Verdict, 'unknown'>> {
   const { fileId, recordId, sealed } = entry
   if (!sealed) throw new ObscuraError('unexpected')
+  const complete = (there: Map<PartName, number>) =>
+    sealed.parts.every(({ name, size }) => there.get(name) === size)
   if (entry.announced) {
     const earlier = await verdict(signal)
-    if (earlier !== 'unknown') return earlier
+    // A record alone does not prove that the parts are still there.
+    const whole = earlier !== 'stored' || complete(await folder.parts(recordId, signal))
+    if (earlier !== 'unknown' && whole) return earlier
   } else {
     entry.announced = true
     await outbox.update(entry)
@@ -106,8 +110,7 @@ export async function upload(
     throw error
   }
 
-  const confirmed = await folder.parts(recordId, signal)
-  if (sealed.parts.some(({ name, size }) => confirmed.get(name) !== size)) {
+  if (!complete(await folder.parts(recordId, signal))) {
     const reason = await verdict(signal)
     if (reason !== 'unknown') return reason
     throw new ObscuraError('incomplete')

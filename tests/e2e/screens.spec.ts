@@ -1,4 +1,5 @@
 // Visits every screen, checks accessibility and saves a picture for review.
+import { readFileSync, writeFileSync } from 'node:fs'
 import AxeBuilder from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import {
@@ -13,7 +14,10 @@ import {
   filmFile,
   fixture,
   holdEncryption,
+  inBucket,
+  install,
   type Observed,
+  onDevice,
   openApp,
   readPhrase,
   reveal,
@@ -72,6 +76,8 @@ test('every screen', async ({ page, observed, network }, info) => {
     await shoot('install')
     await inSafari.click()
   }
+  await shoot('choose-place')
+  await inBucket(page).click()
   await enterStorageKey(page, { ...STORAGE_KEY, secret: 'mistyped' })
   await expect(page.getByRole('alert')).toBeVisible()
   await shoot('storage-key-error')
@@ -132,12 +138,14 @@ test('every screen', async ({ page, observed, network }, info) => {
   await expect(page.getByRole('alert')).toHaveText('Wrong PIN.')
   await shoot('wrong-pin')
   await page.getByRole('button', { name: 'Recover' }).click()
+  await shoot('find-vault')
+  await inBucket(page).click()
   await shoot('recover-storage-key')
   await enterStorageKey(page)
   await page.getByLabel(/All 24 words/).fill('abandon ability able')
   await shoot('recover')
-  await page.getByRole('button', { name: 'Back' }).click()
-  await page.getByRole('button', { name: 'Back' }).click()
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
   await unlock(page)
 })
 
@@ -228,8 +236,68 @@ test('difficult states', async ({ page, observed, network }, info) => {
   await page.evaluate(() => document.documentElement.style.removeProperty('font-size'))
 
   await page.getByRole('button', { name: 'Recover' }).click()
+  await inBucket(page).click()
   await enterStorageKey(page)
   await page.getByLabel(/All 24 words/).fill('abandon ability able')
   await page.evaluate(() => document.documentElement.style.setProperty('--keyboard', '336px'))
   await shoot('keyboard')
+})
+
+test('a vault on this device only', async ({ page, observed }, info) => {
+  const shoot = photographer(page, observed, info.project.name, 'd')
+  await install(page)
+  await openApp(page)
+  await page.getByRole('button', { name: 'Create a vault' }).click()
+  await shoot('choose-place')
+  await onDevice(page).click()
+  await shoot('only-copy')
+  await page.getByRole('button', { name: 'I will make backups' }).click()
+  await choosePin(page)
+  const words = await readPhrase(page)
+  await page.getByRole('button', { name: 'I wrote them down' }).click()
+  await answerCheck(page, words)
+  await addPasskey(page)
+  await waitForLibrary(page)
+  await shoot('empty')
+  await chooseFiles(page, ['room', 'stairs', 'dunes', 'arches'].map(fixture))
+  await expect(tiles(page)).toHaveCount(4)
+  await expect(page.locator('#app li img')).toHaveCount(4)
+  await shoot('library')
+  await page.getByRole('button', { name: '4 items without a backup' }).click()
+  await shoot('back-up')
+  await page.getByRole('button', { name: 'Back up everything' }).click()
+  const saving = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Save the backup' }).click()
+  const file = await (await saving).path()
+  await shoot('save-the-backup')
+  await page.getByLabel('Backup files').setInputFiles(file)
+  await expect(page.getByText('Everything is backed up.')).toBeVisible()
+  await shoot('backed-up')
+  const stub = info.outputPath('stub.tar')
+  writeFileSync(stub, readFileSync(file).subarray(0, 300_000))
+  await page.getByLabel('Backup files').setInputFiles(stub)
+  await expect(page.getByRole('alert')).toContainText('Do not rely on these files')
+  await shoot('bad-copy')
+  await page.goBack()
+  await chooseFiles(page, fixture('sea'))
+  await page.getByRole('button', { name: '1 item without a backup' }).click()
+  await shoot('back-up-new')
+  await page.goBack()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByText(/^1 item without a backup\. Last check/)).toBeVisible()
+  await shoot('settings')
+  await page.getByRole('button', { name: /^Add a storage bucket/ }).click()
+  await shoot('add-storage')
+  await page.goBack()
+  await page.getByRole('button', { name: /^Restore a backup/ }).click()
+  await page.getByLabel('Backup files').setInputFiles(file)
+  await expect(page.getByText('Nothing was added.')).toBeVisible()
+  await shoot('restored')
+  await page.goBack()
+  await page.goBack()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  await page.getByRole('button', { name: 'Recover' }).click()
+  await expect(page.getByRole('button', { name: /^On this device/ })).toBeVisible()
+  await shoot('find-vault')
 })

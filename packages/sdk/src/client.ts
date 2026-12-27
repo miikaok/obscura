@@ -3,6 +3,8 @@
 import type { BenchmarkOptions, BenchmarkReport } from './bench'
 import type { Bytes } from './bytes'
 import type {
+  BackupCheck,
+  BackupPlan,
   EngineEvent,
   EnrollmentOffer,
   ExportResult,
@@ -11,10 +13,12 @@ import type {
   Item,
   Library,
   MediaDetails,
+  RestoreResult,
   SessionInfo,
   StorageSettings,
   UnlockOffer,
   VaultEngine,
+  VaultSource,
   VaultStatus,
 } from './engine'
 import { ObscuraError } from './errors'
@@ -35,13 +39,19 @@ export type LockReason = 'manual' | 'background' | 'inactivity'
 interface Call {
   resolve(value: unknown): void
   reject(error: ObscuraError): void
-  onProgress: ((bytes: number) => void) | undefined
+  onProgress: ((value: number) => void) | undefined
 }
 
 interface CallOptions {
   signal?: AbortSignal | undefined
-  onProgress?: ((bytes: number) => void) | undefined
+  onProgress?: ((value: number) => void) | undefined
   transfer?: Transferable[]
+}
+
+/** For work that takes a while. Progress goes from 0 to 1. */
+interface LongOptions {
+  signal: AbortSignal
+  onProgress: (share: number) => void
 }
 
 type Operations = Pick<VaultEngine, EngineOperation>
@@ -60,7 +70,7 @@ class WorkerSession {
       if (data.type === 'event') return onEvent(data.event)
       const call = this.#calls.get(data.id)
       if (!call) return
-      if (data.type === 'progress') return call.onProgress?.(data.bytes)
+      if (data.type === 'progress') return call.onProgress?.(data.value)
       this.#calls.delete(data.id)
       if (data.type === 'result') call.resolve(data.value)
       else call.reject(new ObscuraError(data.error.code, data.error.attempts, data.error.detail))
@@ -153,6 +163,31 @@ export class Vault {
   replaceAccessKey = (accessKeyId: string, secretAccessKey: string): Promise<void> =>
     this.#call('replaceAccessKey', [accessKeyId, secretAccessKey])
 
+  /** Moves a vault that is kept on this device to a storage. */
+  connectStorage = (settings: StorageSettings): Promise<void> =>
+    this.#call('connectStorage', [settings])
+
+  /** Prepares a backup of what no checked one holds, or of everything. */
+  planBackup = (everything: boolean, options: LongOptions): Promise<BackupPlan> =>
+    this.#call('planBackup', [everything, SIGNAL, PROGRESS], options)
+  /** A file of the backup, if it is small enough for the memory of a phone. */
+  readBackupFile = (name: string, signal?: AbortSignal): Promise<Blob> =>
+    this.#call('readBackupFile', [name, SIGNAL], { signal })
+  /** URL under which the browser can save a file of the backup, once. */
+  async openBackupFile(name: string): Promise<string> {
+    return `/_media/${await this.#call('openBackupFile', [name])}`
+  }
+  /** Finds out whether saved files really hold the vault, and remembers it. */
+  checkBackup = (files: File[], options: LongOptions): Promise<BackupCheck> =>
+    this.#call('checkBackup', [files, SIGNAL, PROGRESS], options)
+  /** Adds what the files hold and the vault lacks. */
+  restoreBackup = (
+    files: File[],
+    withDeleted: boolean,
+    options: LongOptions,
+  ): Promise<RestoreResult> =>
+    this.#call('restoreBackup', [files, withDeleted, SIGNAL, PROGRESS], options)
+
   /** Accepts what the storage lists, after `library` reported a difference. */
   acceptChanges = (): Promise<void> => this.#call('acceptChanges', [])
 
@@ -240,12 +275,16 @@ export class ObscuraClient {
     return this.#active().call(operation, args, { transfer }) as Promise<Output<K>>
   }
 
-  status = (): Promise<{ enrolled: boolean }> => this.#call('status', [])
+  status = (): Promise<{ enrolled: boolean; onDevice: boolean; waiting: number }> =>
+    this.#call('status', [])
+  /** Deletes a vault on this device that nobody can open any more. */
+  eraseLocalVault = (): Promise<void> => this.#call('eraseLocalVault', [])
 
-  beginCreate = (settings: StorageSettings): Promise<EnrollmentOffer> =>
+  /** Without settings, the vault stays on this device. */
+  beginCreate = (settings: StorageSettings | null): Promise<EnrollmentOffer> =>
     this.#call('beginCreate', [settings])
-  beginRecover = (settings: StorageSettings, phrase: string): Promise<EnrollmentOffer> =>
-    this.#call('beginRecover', [settings, phrase])
+  beginRecover = (source: VaultSource, phrase: string): Promise<EnrollmentOffer> =>
+    this.#call('beginRecover', [source, phrase])
 
   /** Starts PIN stretching. Takes ownership of the buffer. */
   submitPin = ({ pin }: PinEntry): Promise<void> => this.#call('stretchPin', [pin], [pin.buffer])
