@@ -12,7 +12,7 @@ Obscura encrypts photos and videos on your device. You choose whether they stay 
 **[Architecture](docs/architecture.md)** · [Cryptography](docs/cryptography.md) · [File format](docs/format.md) · [Threat model](docs/threat-model.md)
 
 > [!WARNING]
-> **Do not store real files yet.** Obscura passes its full round trip in desktop Chromium and in WebKit for Linux, but has not been tested on a physical iPhone, and no professional has audited it. The file format may still change. See the [release checklist](docs/testing.md#release-checklist).
+> **Do not store real files yet.** Obscura passes its full round trip in desktop Chromium, in WebKit for Linux and [once on an iPhone](docs/testing.md#iphone-test), with a vault that stays on the device. Backups and a storage bucket have not been tested there, and no professional has audited it. The file format may still change. See the [release checklist](docs/testing.md#release-checklist).
 
 <p align="center">
   <img src="docs/screens/webkit/19-locked.png" width="24%" alt="Lock screen with a PIN keypad below a dark moon">

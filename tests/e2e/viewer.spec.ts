@@ -171,12 +171,7 @@ test('a locked screen can only be left by holding the moon', async ({ page }) =>
   await tapControl(page, 'Hold to unlock')
   await page.waitForTimeout(200)
   await expect(dialog).toHaveAttribute('data-mode', 'locked')
-  const box = await (await reveal(page, 'Hold to unlock')).boundingBox()
-  if (!box) throw new Error('no unlock button')
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.mouse.down()
-  await expect(dialog).toHaveAttribute('data-mode', 'full')
-  await page.mouse.up()
+  await holdMoon(page)
   await touch(page, [[200, 300, 200, 600]])
   await expect(dialog).toHaveAttribute('data-mode', 'normal')
 
@@ -187,6 +182,84 @@ test('a locked screen can only be left by holding the moon', async ({ page }) =>
   await setHidden(page, false)
   await expect(page.getByRole('heading', { name: 'Enter PIN' })).toBeVisible()
   await expect(dialog).toHaveCount(0)
+})
+
+/** Everything that moves an unlocked picture. */
+async function fiddle(page: Page) {
+  await touch(page, [
+    [90, 430, 190, 430],
+    [310, 430, 210, 430],
+  ])
+  await touch(page, pinchOpen)
+  await touch(page, [[100, 430, 300, 500]])
+  await touch(page, [[200, 300, 200, 700]])
+  await page.mouse.dblclick(200, 430)
+  // Playwright has no wheel for a phone, but a trackpad on an iPad sends these.
+  await page.locator('[data-zoomable]').evaluate((element) => {
+    for (const init of [
+      { deltaX: 60, deltaY: 60 },
+      { deltaY: -200, ctrlKey: true },
+    ]) {
+      element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ...init }))
+    }
+  })
+}
+
+async function holdMoon(page: Page) {
+  const box = await (await reveal(page, 'Hold to unlock')).boundingBox()
+  if (!box) throw new Error('no unlock button')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await expect(page.getByRole('dialog')).toHaveAttribute('data-mode', 'full')
+  await page.mouse.up()
+}
+
+test('a locked screen keeps the zoom and the position', async ({ page }) => {
+  await openPhoto(page)
+  await page.getByRole('button', { name: 'Fullscreen' }).click()
+  await touch(page, pinchOpen)
+  // Up to the left edge of the photo, which is further away on a wide screen.
+  for (let pull = 0; pull < 4; pull++) await touch(page, [[60, 430, 390, 430]])
+  const chosen = await placement(page)
+  expect(chosen.scale).toBeGreaterThan(3)
+  expect(chosen.x).toBeGreaterThan(20)
+  await tapControl(page, 'Lock the screen')
+  expect(await placement(page)).toEqual(chosen)
+  await fiddle(page)
+  expect(await placement(page)).toEqual(chosen)
+
+  // Turning the phone keeps the same spot in view, and back again exactly.
+  // A real full screen has a fixed size, so the browser has to leave it first.
+  await page.evaluate(() => document.fullscreenElement && document.exitFullscreen())
+  const { width, height } = page.viewportSize() as { width: number; height: number }
+  await page.setViewportSize({ width: height, height: width })
+  await expect.poll(async () => (await placement(page)).x).not.toBe(chosen.x)
+  const turned = await placement(page)
+  expect(turned.scale).toBeCloseTo(chosen.scale, 3)
+  expect(turned.x / chosen.x).toBeGreaterThan(1)
+  await page.setViewportSize({ width, height })
+  await expect.poll(async () => (await placement(page)).x).toBeCloseTo(chosen.x, 1)
+
+  await holdMoon(page)
+  expect((await placement(page)).x).toBeCloseTo(chosen.x, 1)
+  await touch(page, [[260, 430, 200, 430]])
+  expect((await placement(page)).x).toBeLessThan(chosen.x - 20)
+})
+
+test('a locked screen keeps a film where it is', async ({ page }, info) => {
+  await openFilm(page, filmFile(info))
+  await tapControl(page, 'Fullscreen')
+  await tapControl(page, 'Pause')
+  const before = await film(page, 'currentTime')
+  await tapControl(page, 'Lock the screen')
+  await fiddle(page)
+  await page.mouse.move(100, 600)
+  await page.mouse.down()
+  await page.mouse.move(300, 600, { steps: 5 })
+  await expect(page.getByText(/finer control|% speed/)).toHaveCount(0)
+  await page.mouse.up()
+  expect(await placement(page)).toEqual({ scale: 1, x: 0, y: 0 })
+  expect(await film(page, 'currentTime')).toBe(before)
 })
 
 test('closing a film ends its stream', async ({ page, network }, info) => {

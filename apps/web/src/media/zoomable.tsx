@@ -2,7 +2,7 @@
 // double tap, pull to dismiss, and sideways drags for scrubbing. Everything
 // moves through motion values, so no gesture renders React or touches layout.
 import { animate, type MotionValue, motion, useMotionValue } from 'motion/react'
-import { type PointerEvent, type ReactNode, useEffect, useRef } from 'react'
+import { type PointerEvent, type ReactNode, useEffect, useEffectEvent, useRef } from 'react'
 
 const MAX_SCALE = 8
 const DOUBLE_TAP_SCALE = 2.5
@@ -41,8 +41,9 @@ interface ZoomableProps {
   /** Vertical pull, for fading the backdrop. */
   pull: MotionValue<number>
   onTap: () => void
-  /** Missing while the picture must not be left. */
-  onDismiss: (() => void) | undefined
+  onDismiss: () => void
+  /** Keeps zoom, position and film where they are. Only a tap still counts. */
+  locked: boolean
   scrubbing?: Scrubbing | undefined
 }
 
@@ -54,7 +55,7 @@ const beyond = (value: number, slack: number) => {
 }
 
 export function Zoomable(props: ZoomableProps) {
-  const { children, aspect, pull, onTap, onDismiss, scrubbing } = props
+  const { children, aspect, pull, onTap, onDismiss, locked, scrubbing } = props
   const frame = useRef<HTMLDivElement>(null)
   const scale = useMotionValue(1)
   const x = useMotionValue(0)
@@ -65,18 +66,20 @@ export function Zoomable(props: ZoomableProps) {
     /** Unresisted position and scale; what is shown may lag behind an edge. */
     raw: { x: 0, y: 0, scale: 1 },
     start: { x: 0, y: 0 },
+    /** Where a turn of the phone would put the picture if it had no edges. */
+    turned: undefined as Point | undefined,
     lastTap: 0,
     timer: 0,
   })
 
-  useEffect(() => () => clearTimeout(state.current.timer), [])
-
   /** How far the picture may move at a zoom level without showing its edge. */
   const slack = (zoom: number) => {
-    const { width = 1, height = 1 } = frame.current?.getBoundingClientRect() ?? {}
+    // Not the bounding box: that is still small while the viewer opens.
+    const { clientWidth: width = 1, clientHeight: height = 1 } = frame.current ?? {}
     const ratio = aspect ?? width / height
     const shownWidth = Math.min(width, height * ratio)
     return {
+      shownWidth,
       x: Math.max(0, (shownWidth * zoom - width) / 2),
       y: Math.max(0, ((shownWidth / ratio) * zoom - height) / 2),
       /** Zoom at which the picture covers the whole frame. */
@@ -138,15 +141,61 @@ export function Zoomable(props: ZoomableProps) {
     animate(pull, 0, settle)
   }
 
+  /** Ends whatever a finger or a glide is doing. */
+  const interrupt = useEffectEvent(() => {
+    const current = state.current
+    clearTimeout(current.timer)
+    if (current.gesture === 'scrub') scrubbing?.onEnd()
+    current.gesture = 'none'
+    pointers.current.clear()
+    current.raw = { x: x.get(), y: y.get(), scale: scale.get() }
+    rest()
+  })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the lock changes, in both directions.
+  useEffect(() => {
+    interrupt()
+    return () => clearTimeout(state.current.timer)
+  }, [locked])
+
+  /** Keeps the same spot in view when the phone turns. */
+  const refit = useEffectEvent((grown: number) => {
+    const { raw, turned: from = { x: x.get(), y: y.get() } } = state.current
+    const turned = { x: from.x * grown, y: from.y * grown }
+    state.current.turned = turned
+    for (const value of [scale, x, y]) value.stop()
+    raw.scale = Math.min(MAX_SCALE, Math.max(1, scale.get()))
+    const edge = slack(raw.scale)
+    raw.x = Math.min(edge.x, Math.max(-edge.x, turned.x))
+    raw.y = Math.min(edge.y, Math.max(-edge.y, turned.y))
+    show()
+  })
+  const shownWidth = useEffectEvent(() => slack(1).shownWidth)
+  useEffect(() => {
+    if (!frame.current) return
+    let before = shownWidth()
+    const observer = new ResizeObserver(() => {
+      const now = shownWidth()
+      if (now === before || !now) return
+      refit(now / before)
+      before = now
+    })
+    observer.observe(frame.current)
+    return () => observer.disconnect()
+  }, [])
+
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button > 0 || pointers.current.size > 1) return
     event.currentTarget.setPointerCapture(event.pointerId)
     const current = state.current
     pointers.current.set(event.pointerId, local(event))
-    if (pointers.current.size === 1) {
+    if (locked) {
+      current.start = local(event)
+      current.gesture = pointers.current.size === 1 ? 'undecided' : 'none'
+    } else if (pointers.current.size === 1) {
       // Catch the picture where it is, even while it glides.
       for (const value of [scale, x, y]) value.stop()
       current.raw = { x: x.get(), y: y.get(), scale: scale.get() }
+      current.turned = undefined
       current.start = local(event)
       current.gesture = 'undecided'
     } else {
@@ -169,6 +218,10 @@ export function Zoomable(props: ZoomableProps) {
     if (current.gesture === 'undecided') {
       const [sideways, along] = [at.x - current.start.x, at.y - current.start.y]
       if (Math.hypot(sideways, along) < SLOP) return
+      if (locked) {
+        current.gesture = 'none'
+        return
+      }
       if (current.raw.scale > 1.01) current.gesture = 'pan'
       else if (Math.abs(sideways) > Math.abs(along)) {
         if (!scrubbing) return
@@ -189,9 +242,8 @@ export function Zoomable(props: ZoomableProps) {
       case 'scrub':
         return scrubbing?.onMove(at.x - previous.x, Math.max(0, current.start.y - at.y))
       case 'pull': {
-        const distance = at.y - current.start.y
-        pull.set(onDismiss ? distance : beyond(distance, 0))
-        x.set(onDismiss ? (at.x - current.start.x) * 0.6 : 0)
+        pull.set(at.y - current.start.y)
+        x.set((at.x - current.start.x) * 0.6)
         y.set(pull.get())
         scale.set(1 - Math.min(0.18, Math.abs(pull.get()) / 1800))
       }
@@ -204,6 +256,7 @@ export function Zoomable(props: ZoomableProps) {
     const current = state.current
     pointers.current.delete(event.pointerId)
     if (pointers.current.size === 1) {
+      if (locked) return
       // One finger left from a pinch: it goes on panning from here.
       current.raw = { x: x.get(), y: y.get(), scale: current.raw.scale }
       current.gesture = 'pan'
@@ -219,7 +272,7 @@ export function Zoomable(props: ZoomableProps) {
         return scrubbing?.onEnd()
       case 'pull': {
         const fast = Math.abs(y.getVelocity()) > DISMISS_SPEED && Math.abs(pull.get()) > 30
-        if (onDismiss && (fast || Math.abs(pull.get()) > DISMISS_DISTANCE)) return onDismiss()
+        if (fast || Math.abs(pull.get()) > DISMISS_DISTANCE) return onDismiss()
         current.raw = { x: 0, y: 0, scale: 1 }
         return rest()
       }
@@ -234,7 +287,7 @@ export function Zoomable(props: ZoomableProps) {
     const current = state.current
     const now = performance.now()
     clearTimeout(current.timer)
-    if (now - current.lastTap < DOUBLE_TAP_MS) {
+    if (!locked && now - current.lastTap < DOUBLE_TAP_MS) {
       current.lastTap = 0
       current.raw = { x: x.get(), y: y.get(), scale: scale.get() }
       if (current.raw.scale > 1.05) current.raw = { x: 0, y: 0, scale: 1 }
@@ -259,9 +312,11 @@ export function Zoomable(props: ZoomableProps) {
       onPointerUp={up}
       onPointerCancel={up}
       onWheel={(event) => {
+        if (locked) return
         // Trackpads report a pinch as a wheel with the control key.
         for (const value of [scale, x, y]) value.stop()
         const current = state.current
+        current.turned = undefined
         if (event.ctrlKey) {
           const zoom = Math.min(
             MAX_SCALE,

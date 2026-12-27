@@ -67,7 +67,21 @@ compressed. The app is about 250 KB compressed in total.
 ## iPhone test
 
 **27 December 2026, first run on a real iPhone, from the Home Screen:** creating a vault on the device,
-importing six photos and showing their thumbnails works. Everything below is still open.
+importing six photos and showing their thumbnails works. *Test this device* passed with the 1 GB film,
+in a vault on the device only. iOS version by the browser's own report: 27.2, screen 430 by 932 points.
+
+| 1 GB on that iPhone | |
+| --- | --- |
+| Encrypting onto the device | 153 MB/s |
+| Lock and unlock in between | Everything still there, no UI stall |
+| First frame | 159 ms |
+| 12 seeks, right frame each time | Median 83 ms, slowest 583 ms |
+| Reading and hashing the whole film | 342 MB/s |
+| Decrypted data held at most | 29.4 MB |
+| Photo and film after decryption | Identical, byte for byte |
+
+Not covered by that run: a copy saved to Files, backups, a storage bucket, Safari itself, and the
+benchmark. What is not ticked below is still open.
 
 Needed: iOS 18.4 or later, a passcode, iCloud Keychain on. Use only synthetic media. Do everything
 twice: **once in Safari, once from the Home Screen.** Those are separate, so the second one joins with
@@ -95,7 +109,8 @@ the recovery phrase.
 **Feel**
 
 - [ ] Pinch and double tap to zoom, photos and films. Drag sideways, then higher for finer steps.
-- [ ] Full screen, lock the screen, try every gesture, hold the moon to leave.
+- [ ] Full screen, zoom in, lock the screen, try every gesture, turn the phone. Nothing moves the picture.
+      Hold the moon to leave.
 - [ ] Ticks on the keypad, timeline and moon feel right and not too many.
 - [ ] Rotation, large text, reduced motion, keyboard over the recovery phrase.
 - [ ] No title or button is blurred at the top, in the library, the viewer and the setup steps. iOS decides
@@ -127,12 +142,12 @@ the recovery phrase.
 
 | Requirement | Status |
 | --- | --- |
-| Works in Safari and as an installed app on an iPhone | **Open** |
-| Device models, iOS versions and results recorded | **Open** |
+| Works in Safari and as an installed app on an iPhone | 1 GB passed in the installed app, vault on the device. Safari and a storage bucket **open** |
+| Device models, iOS versions and results recorded | [One run](#iphone-test). Exact model **open** |
 | Identical exports after interruptions and recovery | Passes in desktop engines |
 | Damaged chunks refused, no access without the storage key | Passes |
 | No plaintext in network, storage, logs, restored screens | Passes. Freed browser memory is an exception, see [limits](threat-model.md#limits-of-a-web-app) |
-| Bounded memory for large films, benchmarks | Passes on desktop. iPhone figures **open** |
+| Bounded memory for large films, benchmarks | Memory passes on desktop and on an iPhone. iPhone benchmark **open** |
 | Screens reviewed on large and small sizes | Done in WebKit for Linux |
 | Deployment, free tier and recovery documented | Done |
 | Independent review of keys, format and client delivery | AI reviews done. Professional review **open** |

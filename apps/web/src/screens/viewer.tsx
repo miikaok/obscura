@@ -37,11 +37,6 @@ export function Viewer({ item, origin }: ViewerProps) {
   const reduced = useReducedMotion()
   const scrubbing = useMemo(() => playback?.scrubbing(() => innerWidth), [playback])
 
-  const dismiss = {
-    normal: () => closeLayer(),
-    full: () => changeMode('normal'),
-    locked: undefined,
-  }
   const from =
     origin && !reduced
       ? {
@@ -79,7 +74,8 @@ export function Viewer({ item, origin }: ViewerProps) {
           aspect={item.width && item.height ? item.width / item.height : undefined}
           pull={pull}
           onTap={toggle}
-          onDismiss={dismiss[mode]}
+          onDismiss={() => (mode === 'full' ? changeMode('normal') : closeLayer())}
+          locked={mode === 'locked'}
           scrubbing={scrubbing}
         >
           {playback ? <Film item={item} playback={playback} /> : <Photo item={item} />}
@@ -143,7 +139,8 @@ export function Viewer({ item, origin }: ViewerProps) {
 }
 
 /**
- * Normal, fullscreen, or fullscreen that can only be left by holding the moon.
+ * Normal, fullscreen, or fullscreen where the picture stays exactly as it is,
+ * zoom included, until the moon is held.
  * Locking the vault still ends all of them.
  */
 function useViewerMode(): [Mode, (mode: Mode) => void] {
