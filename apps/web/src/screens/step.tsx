@@ -24,16 +24,16 @@ export function Step({ title, step, steps, onBack, children, footer }: StepProps
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.28, ease: [0.22, 0.8, 0.24, 1] }}
     >
-      <header className="flex min-h-11 shrink-0 items-center justify-between px-2 pt-[calc(var(--inset-top)+0.25rem)]">
+      <header className="flex shrink-0 items-center justify-between px-edge pt-[max(var(--clear-top),0.25rem)]">
         {onBack ? (
-          <Button variant="quiet" size="icon" aria-label="Back" onClick={onBack}>
+          <Button variant="quiet" size="icon" className="-ml-3" aria-label="Back" onClick={onBack}>
             <ChevronLeft className="size-6" strokeWidth={1.75} />
           </Button>
         ) : (
-          <span className="size-11" />
+          <span className="size-tap" />
         )}
         {step && steps && (
-          <p className="tabular pr-4 text-[0.8125rem] text-faint">
+          <p className="tabular text-[0.8125rem] text-faint">
             Step {step} of {steps}
           </p>
         )}
@@ -41,7 +41,7 @@ export function Step({ title, step, steps, onBack, children, footer }: StepProps
       <div
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a keyboard must be able to scroll when large text overflows.
         tabIndex={0}
-        className="scroller mx-auto w-full max-w-lg min-h-0 flex-1 px-6 pt-3 pb-6 focus-visible:outline-offset-[-4px]"
+        className="scroller mx-auto w-full max-w-lg min-h-0 flex-1 px-edge pt-3 pb-6 focus-visible:outline-offset-[-4px]"
       >
         <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
           {title}
@@ -49,7 +49,7 @@ export function Step({ title, step, steps, onBack, children, footer }: StepProps
         {children}
       </div>
       {footer && (
-        <footer className="mx-auto flex w-full max-w-lg shrink-0 flex-col gap-2 px-6 pt-3 pb-[max(calc(var(--inset-bottom)+0.5rem),calc(var(--keyboard)+0.75rem),1.25rem)]">
+        <footer className="mx-auto flex w-full max-w-lg shrink-0 flex-col gap-2 px-edge pt-3 pb-[max(calc(var(--inset-bottom)+0.5rem),calc(var(--keyboard)+0.75rem),1.25rem)]">
           {footer}
         </footer>
       )}

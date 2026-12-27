@@ -19,7 +19,7 @@ export function Welcome() {
         alt=""
         className="pointer-events-none absolute inset-0 size-full object-cover object-bottom"
       />
-      <div className="relative mx-auto w-full max-w-lg px-6 pb-[max(calc(var(--inset-bottom)+0.5rem),1.25rem)]">
+      <div className="relative mx-auto w-full max-w-lg px-edge pb-[max(calc(var(--inset-bottom)+0.5rem),1.25rem)]">
         <h1 className="text-[2.5rem] leading-none font-semibold tracking-[-0.03em]">Obscura</h1>
         <p className="mt-3 max-w-80 text-[1.0625rem] leading-snug text-muted">
           A dark room for your photos and videos. They are encrypted on this device before they are

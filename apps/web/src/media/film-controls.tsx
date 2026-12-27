@@ -153,7 +153,7 @@ export function ScrubReadout({ playback }: { playback: Playback }) {
   const text = useTransform(playback.progress, (value) => precise(value * playback.duration.get()))
   if (speed === null) return null
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--inset-top)+4.5rem)] flex justify-center">
+    <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--clear-top)+4.5rem)] flex justify-center">
       <div className="rounded-2xl bg-black/70 px-5 py-2.5 text-center">
         <motion.p className="tabular text-[1.5rem] leading-tight font-medium">{text}</motion.p>
         <p className="tabular text-[0.8125rem] text-light/75">

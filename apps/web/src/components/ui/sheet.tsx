@@ -29,7 +29,7 @@ export function Sheet({ open, onClose, title, children }: SheetProps) {
             />
             <Dialog.Content forceMount asChild aria-describedby={undefined}>
               <motion.div
-                className="fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[calc(100%-var(--inset-top)-0.75rem)] max-w-lg flex-col rounded-t-sheet bg-raised outline-none sm:bottom-6 sm:max-h-[calc(100%-3rem)] sm:rounded-sheet"
+                className="fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-[calc(100%-var(--clear-top)-0.75rem)] max-w-lg flex-col rounded-t-sheet bg-raised outline-none sm:bottom-6 sm:max-h-[calc(100%-3rem)] sm:rounded-sheet"
                 initial={hidden}
                 animate={shown}
                 exit={hidden}
@@ -46,7 +46,7 @@ export function Sheet({ open, onClose, title, children }: SheetProps) {
                 }}
               >
                 <div
-                  className="flex shrink-0 touch-none flex-col items-center px-6 pt-2.5 pb-3"
+                  className="flex shrink-0 touch-none flex-col items-center px-edge pt-2.5 pb-3"
                   onPointerDown={(event) => drag.start(event)}
                 >
                   <div className="h-1 w-9 rounded-full bg-light/20" />
@@ -54,7 +54,7 @@ export function Sheet({ open, onClose, title, children }: SheetProps) {
                     {title}
                   </Dialog.Title>
                 </div>
-                <div className="scroller min-h-0 flex-1 px-6 pb-[max(1.5rem,calc(var(--inset-bottom)+0.75rem))]">
+                <div className="scroller min-h-0 flex-1 px-edge pb-[max(1.5rem,calc(var(--inset-bottom)+0.75rem))]">
                   {children}
                 </div>
               </motion.div>

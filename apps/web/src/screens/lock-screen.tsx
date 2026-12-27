@@ -59,8 +59,8 @@ export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
 
   const recover = () => phase.set({ name: 'recover' })
   return (
-    <main className="screen items-center pt-[max(calc(var(--inset-top)+0.5rem),4vh)] pb-[max(calc(var(--inset-bottom)+0.5rem),2.5vh)]">
-      <div className="scroller flex w-full flex-1 flex-col items-center justify-evenly gap-4 px-6 short:grid short:grid-cols-2 short:grid-rows-2 short:place-items-center">
+    <main className="screen items-center pt-[max(var(--clear-top),0.5rem,4vh)] pb-[max(calc(var(--inset-bottom)+0.5rem),2.5vh)]">
+      <div className="scroller flex w-full flex-1 flex-col items-center justify-evenly gap-4 px-edge short:grid short:grid-cols-2 short:grid-rows-2 short:place-items-center">
         <Logo
           open={opening}
           busy={busy && !opening}
@@ -94,7 +94,7 @@ export function LockScreen({ reason }: { reason?: LockReason | undefined }) {
                 type="button"
                 onClick={recover}
                 disabled={busy}
-                className="min-h-11 text-[0.9375rem] text-muted active:text-light"
+                className="min-h-tap text-[0.9375rem] text-muted active:text-light"
               >
                 Recover
               </button>

@@ -301,3 +301,95 @@ test('a vault on this device only', async ({ page, observed }, info) => {
   await expect(page.getByRole('button', { name: /^On this device/ })).toBeVisible()
   await shoot('find-vault')
 })
+
+/**
+ * The installed app on a large iPhone with small text. iOS blurs the page for
+ * about 43 points below a status bar of 62, and rounds the corners.
+ */
+test('clear of the status bar and the edges', async ({ page, observed }, info) => {
+  const shoot = photographer(page, observed, info.project.name, 'n')
+  const clear = async (name: string) => {
+    await shoot(name)
+    expect.soft(await crowded(page), name).toEqual([])
+  }
+  const asInstalled = () =>
+    page.evaluate(() => {
+      document.documentElement.style.setProperty('--inset-top', '62px')
+      document.documentElement.style.setProperty('font-size', '14px')
+    })
+  await createVault(page)
+  await chooseFiles(page, ['room', 'stairs', 'dunes', 'arches', 'stones', 'sea'].map(fixture))
+  await expect(tiles(page)).toHaveCount(6)
+  await settled(page)
+  await asInstalled()
+  await clear('library')
+
+  await tiles(page).nth(3).click()
+  await expect(page.getByRole('dialog').getByRole('img')).toBeVisible()
+  await clear('viewer')
+  await page.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await expect(page.getByText(/used$/)).toBeVisible()
+  await clear('settings')
+  await page.goBack()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Lock now' }).click()
+  await clear('locked')
+  await page.getByRole('button', { name: 'Recover' }).click()
+  await inBucket(page).click()
+  await clear('storage-key')
+})
+
+/** Whatever can be read or pressed too close to an edge, or is too small to hit. */
+const crowded = (page: Page) =>
+  page.evaluate(() => {
+    const root = document.querySelector('[role="dialog"]') ?? document.querySelector('#app')
+    const found: string[] = []
+    const check = (what: string, { top, left, right, width }: DOMRect) => {
+      if (!width) return
+      if (top < 62 + 43) found.push(`${what}: ${top} from the top`)
+      if (left < 24) found.push(`${what}: ${left} from the left`)
+      if (innerWidth - right < 24) found.push(`${what}: ${innerWidth - right} from the right`)
+    }
+    const text = document.createTreeWalker(root as Element, NodeFilter.SHOW_TEXT)
+    while (text.nextNode()) {
+      const range = document.createRange()
+      range.selectNodeContents(text.currentNode)
+      const parent = text.currentNode.parentElement
+      if (text.currentNode.nodeValue?.trim() && !parent?.closest('li button, .sr-only')) {
+        check(text.currentNode.nodeValue, range.getBoundingClientRect())
+      }
+    }
+    for (const button of root?.querySelectorAll('button') ?? []) {
+      const name = button.ariaLabel ?? button.textContent
+      const { width, height } = button.getBoundingClientRect()
+      if (button.closest('li')) continue
+      if (width < 44 || height < 44) found.push(`${name}: only ${width} by ${height}`)
+      for (const icon of button.querySelectorAll('svg')) check(name, icon.getBoundingClientRect())
+    }
+    return found
+  })
+
+test('the status bar takes the colour of the app', async ({ page }) => {
+  await openApp(page)
+  // iOS fills the bar only for a wide, fixed, opaque box at the very top, and
+  // only if the icon was added without a style for the status bar.
+  await expect(page.locator('meta[name="apple-mobile-web-app-status-bar-style"]')).toHaveCount(0)
+  const bar = await page.locator('#status-bar').evaluate((element) => {
+    const { position, backgroundColor, visibility, opacity, pointerEvents } =
+      getComputedStyle(element)
+    const { top, width, height } = element.getBoundingClientRect()
+    return {
+      style: [position, backgroundColor, visibility, opacity, pointerEvents],
+      top,
+      whole: width === innerWidth,
+      tall: height > 10,
+    }
+  })
+  expect(bar).toEqual({
+    style: ['fixed', 'rgb(11, 11, 12)', 'visible', '1', 'none'],
+    top: 0,
+    whole: true,
+    tall: true,
+  })
+})

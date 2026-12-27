@@ -22,6 +22,10 @@
   --font-sans: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
   --radius-sheet: 1.75rem;
+  /* Fixed, unlike rem: small text must not push things into the round corners. */
+  --spacing-edge: 24px;
+  /* Grows with the text, but never below what a finger needs. */
+  --spacing-tap: max(2.75rem, 44px);
   --ease-settle: cubic-bezier(0.22, 0.8, 0.24, 1);
 }
 
@@ -82,6 +86,10 @@
     --inset-bottom: env(safe-area-inset-bottom, 0px);
     --inset-left: env(safe-area-inset-left, 0px);
     --inset-right: env(safe-area-inset-right, 0px);
+    /* Below the status bar, iOS 26 and later blur a further 40 or so points of the
+       page in apps whose icon was added with a translucent status bar. Only
+       there is the inset above zero in portrait. */
+    --clear-top: calc(var(--inset-top) + min(2 * var(--inset-top), 44px));
     /* Height of the software keyboard, kept current by viewport.ts. */
     --keyboard: 0px;
     color-scheme: dark;
@@ -112,6 +120,19 @@
   #app {
     position: fixed;
     inset: 0;
+  }
+
+  /* Paints nothing, but its colour is what iOS 26 and later look for at the
+     top edge: with it they fill the status bar instead of blurring the page. */
+  #status-bar {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 101;
+    height: 12px;
+    background: var(--color-room);
+    -webkit-background-clip: text;
+    background-clip: text;
+    pointer-events: none;
   }
 
   /* Labels, not text to copy: a long press must not start a selection. Fields

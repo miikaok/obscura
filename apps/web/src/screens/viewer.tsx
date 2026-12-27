@@ -127,7 +127,7 @@ export function Viewer({ item, origin }: ViewerProps) {
             <HoldToUnlock onUnlock={() => changeMode('full')} onHold={hold} />
           </div>
         ) : (
-          <div className="mx-auto max-w-2xl flex-1 px-3">
+          <div className="mx-auto max-w-2xl flex-1 px-2">
             {playback ? (
               <FilmControls playback={playback}>
                 <ModeButtons mode={mode} onChange={changeMode} />
@@ -231,9 +231,9 @@ function Bar({ edge, visible, children }: BarProps) {
     <div
       inert={!visible}
       className={cn(
-        'pointer-events-none absolute inset-x-0 flex items-center gap-2 pr-[calc(var(--inset-right)+0.5rem)] pl-[calc(var(--inset-left)+0.5rem)] transition-opacity duration-200 *:pointer-events-auto',
+        'pointer-events-none absolute inset-x-0 flex items-center gap-2 pr-[calc(var(--inset-right)+16px)] pl-[calc(var(--inset-left)+16px)] transition-opacity duration-200 *:pointer-events-auto',
         edge === 'top'
-          ? 'top-0 bg-linear-to-b from-black/75 to-transparent pt-[calc(var(--inset-top)+0.25rem)] pb-8'
+          ? 'top-0 bg-linear-to-b from-black/75 to-transparent pt-[max(var(--clear-top),0.25rem)] pb-8'
           : 'bottom-0 bg-linear-to-t from-black/75 to-transparent pt-12 pb-[max(calc(var(--inset-bottom)+0.25rem),0.75rem)]',
         !visible && 'opacity-0 *:pointer-events-none',
       )}

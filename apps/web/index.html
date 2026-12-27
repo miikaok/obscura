@@ -13,7 +13,6 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Obscura" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/brand/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
@@ -21,6 +20,7 @@
   </head>
   <body>
     <div id="app"></div>
+    <div id="status-bar" aria-hidden="true"></div>
     <!-- Outside React, so that it can hide everything in the same tick. -->
     <div id="cover" aria-hidden="true">
       <svg viewBox="0 0 100 100" width="72" height="72">

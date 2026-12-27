@@ -39,7 +39,7 @@ export function Library() {
 
   return (
     <main className="screen">
-      <header className="flex shrink-0 items-end justify-between px-5 pt-[max(calc(var(--inset-top)+0.5rem),1rem)] pb-3">
+      <header className="flex shrink-0 items-end justify-between px-edge pt-[max(var(--clear-top),1rem)] pb-3">
         <div>
           <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight">Library</h1>
           <p className="tabular text-[0.8125rem] text-faint" aria-live="polite">
@@ -62,13 +62,13 @@ export function Library() {
       </header>
 
       {wrongPins > 0 && (
-        <p role="status" className="px-5 pb-3 text-[0.9375rem] leading-snug text-danger">
+        <p role="status" className="px-edge pb-3 text-[0.9375rem] leading-snug text-danger">
           {wrongPins === 1 ? 'One wrong PIN was' : `${wrongPins} wrong PINs were`} entered since you
           last unlocked.
         </p>
       )}
       {damaged > 0 && (
-        <ErrorText className="px-5 pb-3">
+        <ErrorText className="px-edge pb-3">
           {damaged === 1 ? 'One item is' : `${damaged} items are`} damaged or altered and cannot be
           shown.
         </ErrorText>
@@ -79,7 +79,7 @@ export function Library() {
           <button
             type="button"
             onClick={() => openLayer({ type: 'changes' })}
-            className="flex w-full items-center justify-between gap-3 px-5 pb-3 text-left text-[0.9375rem] leading-snug text-danger active:opacity-70"
+            className="flex w-full items-center justify-between gap-3 px-edge pb-3 text-left text-[0.9375rem] leading-snug text-danger active:opacity-70"
           >
             {missing.length > 0
               ? `${missing.length === 1 ? 'One item' : `${missing.length} items`} you did not delete ${missing.length === 1 ? 'is' : 'are'} missing${local ? '' : ' from the storage'}.`
@@ -94,7 +94,7 @@ export function Library() {
       )}
       {local && !unexplained && <BackupReminder />}
       {refused > 0 && (
-        <ErrorText className="px-5 pb-3">
+        <ErrorText className="px-edge pb-3">
           {refused === 1 ? 'One file was' : `${refused} files were`} skipped. Only photos and videos
           can be imported.
         </ErrorText>
@@ -142,7 +142,7 @@ export function Library() {
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 bg-linear-to-t from-room via-room/80 to-transparent px-4 pt-14 pb-[max(calc(var(--inset-bottom)+0.25rem),1rem)]">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 bg-linear-to-t from-room via-room/80 to-transparent px-edge pt-14 pb-[max(calc(var(--inset-bottom)+0.25rem),1rem)]">
         <TransferTray />
         <Button
           size="pill"
@@ -187,7 +187,7 @@ function BackupReminder() {
     <button
       type="button"
       onClick={() => openLayer({ type: 'backup' })}
-      className="flex w-full items-center justify-between gap-3 px-5 pb-3 text-left text-[0.9375rem] leading-snug text-muted active:opacity-70"
+      className="flex w-full items-center justify-between gap-3 px-edge pb-3 text-left text-[0.9375rem] leading-snug text-muted active:opacity-70"
     >
       {count(left, 'item')} without a backup
       <ChevronRight className="size-5 shrink-0 text-faint" strokeWidth={1.75} aria-hidden="true" />

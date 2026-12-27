@@ -66,6 +66,9 @@ compressed. The app is about 250 KB compressed in total.
 
 ## iPhone test
 
+**27 December 2026, first run on a real iPhone, from the Home Screen:** creating a vault on the device,
+importing six photos and showing their thumbnails works. Everything below is still open.
+
 Needed: iOS 18.4 or later, a passcode, iCloud Keychain on. Use only synthetic media. Do everything
 twice: **once in Safari, once from the Home Screen.** Those are separate, so the second one joins with
 the recovery phrase.
@@ -95,6 +98,11 @@ the recovery phrase.
 - [ ] Full screen, lock the screen, try every gesture, hold the moon to leave.
 - [ ] Ticks on the keypad, timeline and moon feel right and not too many.
 - [ ] Rotation, large text, reduced motion, keyboard over the recovery phrase.
+- [ ] No title or button is blurred at the top, in the library, the viewer and the setup steps. iOS decides
+      this by how the icon was added: check one from before 27 December 2026 (translucent status bar, so the
+      app keeps 44 points clear) and a new one (plain status bar, no blur at all). Only a new icon also
+      reaches the bottom of the screen
+      ([WebKit bug 313800](https://bugs.webkit.org/show_bug.cgi?id=313800)).
 - [ ] A film loops without a gap. Sound follows the silent switch as you expect.
 
 **A vault on this device only** (from the Home Screen)

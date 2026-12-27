@@ -14,9 +14,9 @@ const styles = cva(
       },
       size: {
         wide: 'min-h-13 w-full rounded-2xl px-5 py-3 text-[1.0625rem]',
-        pill: 'min-h-12 rounded-full px-6 text-[1.0625rem]',
-        small: 'min-h-11 rounded-full px-4 text-[0.9375rem]',
-        icon: 'size-11 rounded-full',
+        pill: 'min-h-[max(3rem,44px)] rounded-full px-6 text-[1.0625rem]',
+        small: 'min-h-tap rounded-full px-4 text-[0.9375rem]',
+        icon: 'size-tap rounded-full',
       },
     },
     defaultVariants: { variant: 'primary', size: 'wide' },
