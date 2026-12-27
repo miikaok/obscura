@@ -184,6 +184,56 @@ test('a locked screen can only be left by holding the moon', async ({ page }) =>
   await expect(dialog).toHaveCount(0)
 })
 
+/** The curves of everything that moves or fades while `open` takes effect. */
+const curvesDuring = (page: Page, open: string) =>
+  page.evaluate(async (selector) => {
+    document.querySelector<HTMLElement>(selector)?.click()
+    const seen = new Set<string>()
+    for (let frame = 0; frame < 12; frame++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      for (const { effect } of document.getAnimations()) {
+        const { target } = effect as KeyframeEffect
+        if (target?.closest('[role="dialog"]')) seen.add(String(effect?.getTiming().easing))
+      }
+    }
+    return [...seen]
+  }, open)
+
+test('a photo opens smoothly, however large it is', async ({ page }) => {
+  await createVault(page)
+  await chooseFiles(page, fixture('sea'))
+  await expect(page.locator('#app li img')).toHaveCount(1)
+  // Whether the picture still grew when the full photo came into the page.
+  await page.evaluate(() => {
+    const state = window as unknown as { arrivals: string[] }
+    state.arrivals = []
+    new MutationObserver(() => {
+      const photo = document.querySelector('[data-zoomable] img[alt="sea.jpg"]')
+      if (!photo || state.arrivals.length) return
+      const grows = document
+        .getAnimations()
+        .some(({ effect }) => (effect as KeyframeEffect).target?.contains(photo))
+      state.arrivals.push(grows ? 'too early' : 'after the opening')
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  const curves = await curvesDuring(page, '#app li button')
+  // WebKit moves a linear() curve, as springs have, on the busy main thread.
+  expect(curves).toContain('cubic-bezier(0.22, 0.8, 0.24, 1)')
+  expect(curves.filter((curve) => curve.startsWith('linear('))).toEqual([])
+  const photo = page.getByRole('img', { name: 'sea.jpg' })
+  await expect(photo).toHaveCSS('opacity', '1')
+  expect(await page.evaluate(() => (window as unknown as { arrivals: string[] }).arrivals)).toEqual(
+    ['after the opening'],
+  )
+  // The thumbnail underneath has gone.
+  await expect(page.locator('[data-zoomable] img')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  const sheet = await curvesDuring(page, 'button[aria-label="Settings"]')
+  expect(sheet.filter((curve) => curve.startsWith('linear('))).toEqual([])
+})
+
 /** Everything that moves an unlocked picture. */
 async function fiddle(page: Page) {
   await touch(page, [

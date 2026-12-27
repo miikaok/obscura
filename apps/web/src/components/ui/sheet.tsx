@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, useDragControls, useReducedMotion } from 'motion/react'
 import { Dialog } from 'radix-ui'
 import type { ReactNode } from 'react'
+import { opening } from '../../lib/motion'
 
 interface SheetProps {
   open: boolean
@@ -33,9 +34,7 @@ export function Sheet({ open, onClose, title, children }: SheetProps) {
                 initial={hidden}
                 animate={shown}
                 exit={hidden}
-                transition={
-                  reduced ? { duration: 0.15 } : { type: 'spring', bounce: 0, duration: 0.38 }
-                }
+                transition={reduced ? { duration: 0.15 } : opening}
                 drag={reduced ? false : 'y'}
                 dragControls={drag}
                 dragListener={false}

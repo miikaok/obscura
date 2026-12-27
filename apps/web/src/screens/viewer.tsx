@@ -12,6 +12,7 @@ import { cn } from '../lib/cn'
 import { formatDate } from '../lib/format'
 import { tapTick } from '../lib/haptics'
 import { messageFor } from '../lib/messages'
+import { opening } from '../lib/motion'
 import { useStore } from '../lib/store'
 import { FilmControls, ScrubReadout } from '../media/film-controls'
 import { Playback } from '../media/playback'
@@ -35,6 +36,7 @@ export function Viewer({ item, origin }: ViewerProps) {
   const pull = useMotionValue(0)
   const shade = useTransform(pull, [-300, 0, 300], [0.3, 1, 0.3])
   const reduced = useReducedMotion()
+  const [open, setOpen] = useState(false)
   const scrubbing = useMemo(() => playback?.scrubbing(() => innerWidth), [playback])
 
   const from =
@@ -57,18 +59,20 @@ export function Viewer({ item, origin }: ViewerProps) {
       transition={{ duration: 0.18 }}
     >
       <motion.div
-        className="absolute inset-0 bg-black"
+        className="absolute inset-0"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        style={{ opacity: shade }}
         transition={{ duration: 0.25 }}
-      />
+      >
+        <motion.div className="size-full bg-black" style={{ opacity: shade }} />
+      </motion.div>
       <motion.div
         className="absolute inset-0"
         initial={from}
         animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
         exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
-        transition={{ type: 'spring', bounce: 0, duration: 0.36 }}
+        transition={opening}
+        onAnimationComplete={() => setOpen(true)}
       >
         <Zoomable
           aspect={item.width && item.height ? item.width / item.height : undefined}
@@ -78,7 +82,7 @@ export function Viewer({ item, origin }: ViewerProps) {
           locked={mode === 'locked'}
           scrubbing={scrubbing}
         >
-          {playback ? <Film item={item} playback={playback} /> : <Photo item={item} />}
+          {playback ? <Film item={item} playback={playback} /> : <Photo item={item} open={open} />}
         </Zoomable>
       </motion.div>
       {playback && <ScrubReadout playback={playback} />}
@@ -271,11 +275,13 @@ function ModeButtons({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) =>
   )
 }
 
-function Photo({ item }: { item: Item }) {
+/** `open`: the viewer has stopped growing, so there is time for the full picture. */
+function Photo({ item, open }: { item: Item; open: boolean }) {
   const session = useSession()
   const thumbnail = useStore(session.thumbnails).get(item.fileId)
   const [url, setUrl] = useState<string>()
   const [loaded, setLoaded] = useState(false)
+  const [covered, setCovered] = useState(false)
   const [done, setDone] = useState(0)
   const [failure, setFailure] = useState<string>()
 
@@ -301,14 +307,23 @@ function Photo({ item }: { item: Item }) {
   const picture = 'pointer-events-none absolute inset-0 size-full object-contain'
   return (
     <>
-      {thumbnail && !loaded && <img src={thumbnail} alt="" draggable={false} className={picture} />}
-      {url && !failure && (
+      {thumbnail && !covered && (
+        <img src={thumbnail} alt="" draggable={false} className={picture} />
+      )}
+      {url && !failure && (open || !thumbnail) && (
         <img
           src={url}
           alt={item.name}
           draggable={false}
-          className={cn(picture, !loaded && 'opacity-0')}
-          onLoad={() => setLoaded(true)}
+          className={cn(picture, 'transition-opacity duration-150', !loaded && 'opacity-0')}
+          // Unpacked in the background first. Showing it would otherwise do that at once.
+          onLoad={({ currentTarget }) =>
+            currentTarget
+              .decode()
+              .catch(() => {})
+              .then(() => setLoaded(true))
+          }
+          onTransitionEnd={() => setCovered(true)}
           onError={() => setFailure(unsupported)}
         />
       )}

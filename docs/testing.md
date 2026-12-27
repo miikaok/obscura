@@ -108,6 +108,7 @@ the recovery phrase.
 
 **Feel**
 
+- [ ] A photo of 12 and one of 48 megapixels open without a stutter.
 - [ ] Pinch and double tap to zoom, photos and films. Drag sideways, then higher for finer steps.
 - [ ] Full screen, zoom in, lock the screen, try every gesture, turn the phone. Nothing moves the picture.
       Hold the moon to leave.
